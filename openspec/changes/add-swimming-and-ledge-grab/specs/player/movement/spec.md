@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Swimming
-A player whose eye is inside a water block SHALL be submerged: gravity is replaced by a steady sink of 1 m/s, holding jump rises at 2 m/s, holding crouch dives at 2 m/s, and water friction applies. A swimmer who rises to the surface in deep water SHALL end up floating (see Floating at the surface). Players SHALL NOT drown.
+A player whose eye is inside a water block SHALL be submerged: gravity is replaced by a steady sink of 1 m/s, holding jump rises at 2 m/s, holding crouch dives at 2 m/s, and water friction applies. In water deep enough to float, floating (see Floating at the surface) replaces the sink, so a swimmer who isn't diving rises and ends up floating. Players SHALL NOT drown.
 
 #### Scenario: Swimming up
 - **WHEN** a submerged player in deep water holds jump

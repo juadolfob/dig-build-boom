@@ -1,10 +1,13 @@
-//! WebSpades command-line tools: map import and inspection.
+//! WebSpades command-line tools: map import, inspection, the Roblox map package and the test map.
 
 pub mod pqtxt;
+pub mod roblox;
+pub mod testbed;
 pub mod vxl;
 
 use std::path::{Path, PathBuf};
 
+use webspades_sim::World;
 use webspades_sim::map::{self, MapMetadata};
 
 /// Result of importing a `.vxl` (and optional `.txt`) into `.wsmap` bytes.
@@ -56,4 +59,21 @@ pub fn import_vxl(
 /// Default output path: the input with a `.wsmap` extension.
 pub fn default_output(input: &Path) -> PathBuf {
     input.with_extension("wsmap")
+}
+
+/// Load a world from a `.wsmap`, or import it from a `.vxl` (with its `.txt` metadata).
+pub fn load_world(
+    path: &Path,
+    options: vxl::ImportOptions,
+) -> Result<(World, MapMetadata), Box<dyn std::error::Error>> {
+    let is_vxl = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("vxl"));
+    let bytes = if is_vxl {
+        import_vxl(path, options)?.bytes
+    } else {
+        std::fs::read(path)?
+    };
+    let (world, metadata, _) = map::load(&bytes)?;
+    Ok((world, metadata))
 }

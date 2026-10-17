@@ -1,0 +1,61 @@
+{
+  "name": "WebSpades",
+  "globIgnorePaths": ["**/*.spec.luau"],
+  "tree": {
+    "$className": "DataModel",
+    "ReplicatedStorage": {
+      "Shared": {
+        "$path": "src/shared"
+      }
+    },
+    "ServerScriptService": {
+      "Server": {
+        "$path": "src/server"
+      }
+    },
+    "ServerStorage": {
+      "Maps": {
+        "$path": "maps"
+      }
+    },
+    "StarterPlayer": {
+      "$properties": {
+        "EnableMouseLockOption": false,
+        "CameraMaxZoomDistance": 0.5,
+        "CameraMinZoomDistance": 0.5
+      },
+      "StarterPlayerScripts": {
+        "Client": {
+          "$path": "src/client"
+        }
+      }
+    },
+    "Players": {
+      "$properties": {
+        "CharacterAutoLoads": false
+      }
+    },
+    "Workspace": {
+      "$properties": {
+        "StreamingEnabled": false,
+        "Gravity": 64
+      }
+    },
+    "Lighting": {
+      "$properties": {
+        "Technology": "Voxel",
+        "GlobalShadows": false,
+        "Brightness": 0,
+        "Ambient": [1, 1, 1],
+        "OutdoorAmbient": [1, 1, 1],
+        "EnvironmentDiffuseScale": 0,
+        "EnvironmentSpecularScale": 0,
+        "ExposureCompensation": 0,
+        "ClockTime": 12,
+        "FogStart": 0,
+        "FogEnd": 220,
+        "FogColor": [0.502, 0.91, 1]
+      }
+    }
+  }
+}

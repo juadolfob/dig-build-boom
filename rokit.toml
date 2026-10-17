@@ -1,0 +1,7 @@
+# Tool versions for the Roblox project. Install with `rokit install`
+# (or `cargo install rojo lune stylua` and luau-lsp from its GitHub releases).
+[tools]
+rojo = "rojo-rbx/rojo@7.7.1"
+lune = "lune-org/lune@0.11.0"
+stylua = "JohnnyMorganz/StyLua@2.6.0"
+luau-lsp = "JohnnyMorganz/luau-lsp@1.70.1"

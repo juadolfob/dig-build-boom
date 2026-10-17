@@ -1,3 +1,9 @@
 /target
 /dist
 *.wsmap.tmp
+
+# Roblox: build output, sourcemap, and map packages without a licence (only the testbed is ours)
+/build/
+sourcemap.json
+/maps/*
+!/maps/testbed/

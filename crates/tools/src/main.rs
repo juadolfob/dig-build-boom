@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use clap::{Parser, Subcommand};
 use webspades_sim::map::MapFile;
-use webspades_tools::{default_output, import_vxl, vxl::ImportOptions};
+use webspades_tools::{default_output, import_vxl, load_world, roblox, testbed, vxl::ImportOptions};
 
 #[derive(Parser)]
 #[command(name = "webspades-tools", version, about = "WebSpades map tools")]
@@ -27,6 +27,25 @@ enum Command {
     },
     /// Show information about a .wsmap file and verify its integrity.
     Info { map: PathBuf },
+    /// Write a Roblox map package (a folder for Rojo) from a .wsmap or .vxl map.
+    ExportRoblox {
+        input: PathBuf,
+        /// Output folder, for example maps/pinpoint.
+        out_dir: PathBuf,
+        /// Water depth for .vxl imports, in meters.
+        #[arg(long, default_value_t = 3.0)]
+        water_depth: f32,
+    },
+    /// Generate the test map as a Roblox package (and optionally as .wsmap).
+    Testbed {
+        /// Output folder for the package, for example maps/testbed.
+        out_dir: PathBuf,
+        #[arg(long)]
+        wsmap: Option<PathBuf>,
+        /// Also write a JSON summary (block counts and probe blocks) for cross-checking.
+        #[arg(long)]
+        summary: Option<PathBuf>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -107,6 +126,55 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             println!("content hash: {} (verified)", hash.to_hex());
             println!("loaded in {:.2?}", started.elapsed());
         }
+        Command::ExportRoblox {
+            input,
+            out_dir,
+            water_depth,
+        } => {
+            let started = Instant::now();
+            let (world, metadata) = load_world(
+                &input,
+                ImportOptions {
+                    water_depth_m: water_depth,
+                },
+            )?;
+            write_package(&world, &metadata, &out_dir)?;
+            println!("done in {:.2?}", started.elapsed());
+        }
+        Command::Testbed {
+            out_dir,
+            wsmap,
+            summary,
+        } => {
+            let (world, metadata) = testbed::generate();
+            write_package(&world, &metadata, &out_dir)?;
+            if let Some(path) = wsmap {
+                std::fs::write(&path, webspades_sim::map::save(&world, metadata.clone()))?;
+                println!("wrote {}", path.display());
+            }
+            if let Some(path) = summary {
+                std::fs::write(&path, roblox::summary(&world, &testbed::probes()))?;
+                println!("wrote {}", path.display());
+            }
+        }
     }
+    Ok(())
+}
+
+fn write_package(
+    world: &webspades_sim::World,
+    metadata: &webspades_sim::map::MapMetadata,
+    out_dir: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let package = roblox::export(world, metadata)?;
+    package.write(out_dir)?;
+    println!(
+        "wrote {} ({} files, {:.1} KB of text from {:.1} MB of cells, {} split cells)",
+        out_dir.display(),
+        package.files.len(),
+        package.total_chars() as f64 / 1000.0,
+        package.raw_bytes as f64 / 1_000_000.0,
+        package.split_cells
+    );
     Ok(())
 }
