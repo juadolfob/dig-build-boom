@@ -178,7 +178,8 @@ export class MeshPool {
     this.workers = [];
     this.next = 0;
     for (let i = 0; i < count; i++) {
-      const w = new Worker(new URL("./mesh-worker.js", document.baseURI), { type: "module" });
+      const build = new URL(import.meta.url).searchParams.get("v") || "";
+      const w = new Worker(new URL(`./mesh-worker.js?v=${build}`, document.baseURI), { type: "module" });
       w.onmessage = (e) => onResult(new Uint8Array(e.data));
       w.onerror = (e) => console.error("mesh worker error", e);
       this.workers.push(w);

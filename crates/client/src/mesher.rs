@@ -2,8 +2,8 @@
 
 use std::collections::BTreeSet;
 
-use webspades_sim::World;
 use webspades_sim::coords::ChunkPos;
+use webspades_sim::{BlockPos, World};
 
 use crate::mesh::{ChunkMesh, Neighbourhood};
 
@@ -25,19 +25,29 @@ impl Mesher {
         }
     }
 
-    pub fn request(&mut self, world: &World, chunks: impl IntoIterator<Item = ChunkPos>) {
+    pub fn request(
+        &mut self,
+        world: &World,
+        chunks: impl IntoIterator<Item = ChunkPos>,
+        damage: &dyn Fn(BlockPos) -> u8,
+    ) {
         for pos in chunks {
             if self.in_flight.contains(&pos) {
                 self.again.insert(pos);
             } else {
                 self.in_flight.insert(pos);
-                self.backend.submit(Neighbourhood::gather(world, pos));
+                self.backend
+                    .submit(Neighbourhood::gather_damaged(world, pos, damage));
             }
         }
     }
 
     /// Finished meshes. Chunks that changed while meshing are queued again.
-    pub fn finished(&mut self, world: &World) -> Vec<(ChunkPos, ChunkMesh)> {
+    pub fn finished(
+        &mut self,
+        world: &World,
+        damage: &dyn Fn(BlockPos) -> u8,
+    ) -> Vec<(ChunkPos, ChunkMesh)> {
         let done = self.backend.poll();
         let mut redo = Vec::new();
         for (pos, _) in &done {
@@ -46,7 +56,7 @@ impl Mesher {
                 redo.push(*pos);
             }
         }
-        self.request(world, redo);
+        self.request(world, redo, damage);
         done
     }
 

@@ -12,4 +12,5 @@
 | **Wasm threads** | In the browser, meshing uses separate Web Workers, and each one loads its own copy of the wasm module | Wasm threads with `SharedArrayBuffer` become practical. They need cross-origin isolation headers on the host | Use one shared-memory thread pool (for example `wasm-bindgen-rayon`). That removes the duplicated module memory and the copying of chunk data |
 | **Pure-Rust Opus decoder** | Ogg Vorbis is planned (`add-asset-pipeline`), because Opus has no pure-Rust decoder | A mature pure-Rust Opus decoder exists | Switch sounds to Opus for better quality per byte |
 | **GPU texture formats** | PNG only | A texture-heavy feature appears | Add KTX2 with Basis Universal |
+| **Cache busting** | Build script stamps `?v=<build>` onto the JS and wasm URLs | A bundler or hashed filenames get introduced | Switch to content-hashed filenames, which also allow long cache lifetimes |
 | **Rust edition and toolchain** | Edition 2024, toolchain pinned to 1.99 in `rust-toolchain.toml` | Every few months | Bump the pin, run the determinism test on native and wasm, and check that the stored reference hash (in `crates/sim/tests/determinism.rs`) still matches |

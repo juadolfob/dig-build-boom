@@ -895,7 +895,38 @@ fn team_spawn_points(world: &World, metadata: &MapMetadata, team: u8) -> Vec<[f3
         size.x * 3 / 4
     } as i32;
     let y = (size.y / 2) as i32;
-    vec![highest_standing_spot(world, x, y)]
+    vec![dry_spot_near(world, x, y)]
+}
+
+/// The nearest column to (x, y), searching outward in rings, whose top is solid ground (not
+/// water), as a standing position. Falls back to (x, y) itself.
+fn dry_spot_near(world: &World, x: i32, y: i32) -> [f32; 3] {
+    let size = world.size();
+    let dry = |cx: i32, cy: i32| {
+        if cx < 0 || cy < 0 || cx as u32 >= size.x || cy as u32 >= size.y {
+            return false;
+        }
+        let top = (0..size.z as i32)
+            .rev()
+            .find(|z| world.block(BlockPos::new(cx, cy, *z)) != webspades_sim::Block::Air);
+        top.is_some_and(|z| world.block(BlockPos::new(cx, cy, z)).is_solid())
+    };
+    let max_radius = size.x.max(size.y) as i32;
+    for r in 0..max_radius {
+        for d in -r..=r {
+            for (cx, cy) in [
+                (x + d, y - r),
+                (x + d, y + r),
+                (x - r, y + d),
+                (x + r, y + d),
+            ] {
+                if dry(cx, cy) {
+                    return highest_standing_spot(world, cx, cy);
+                }
+            }
+        }
+    }
+    highest_standing_spot(world, x, y)
 }
 
 /// Bottom-centre position standing on the highest non-air block of column (x, y).

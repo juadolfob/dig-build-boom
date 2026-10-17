@@ -103,3 +103,22 @@ fn vs_box(
     out.colour = vec4<f32>(colour.rgb * normal_shade, 1.0);
     return out;
 }
+
+// Lines (tracers, placement preview): world-space segments with their own colour and alpha.
+struct LineOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) colour: vec4<f32>,
+};
+
+@vertex
+fn vs_line(@location(0) pos: vec3<f32>, @location(1) colour: vec4<f32>) -> LineOut {
+    var out: LineOut;
+    out.clip = g.view_proj * vec4<f32>(pos, 1.0);
+    out.colour = colour;
+    return out;
+}
+
+@fragment
+fn fs_line(in: LineOut) -> @location(0) vec4<f32> {
+    return in.colour;
+}

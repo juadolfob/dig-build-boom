@@ -26,6 +26,12 @@ pub struct Neighbourhood {
 
 impl Neighbourhood {
     pub fn gather(world: &World, chunk: ChunkPos) -> Self {
+        Self::gather_damaged(world, chunk, |_| 0)
+    }
+
+    /// Like [`Neighbourhood::gather`], darkening damaged blocks by up to 60%. `damage` gives a
+    /// block's damage, 0-100.
+    pub fn gather_damaged(world: &World, chunk: ChunkPos, damage: impl Fn(BlockPos) -> u8) -> Self {
         let min = chunk.min_block();
         let mut cells = Vec::with_capacity(SIDE * SIDE * SIDE);
         for z in -1..=N as i32 {
@@ -35,7 +41,7 @@ impl Neighbourhood {
                     cells.push(match world.block(pos) {
                         Block::Air => 0,
                         Block::Water => WATER,
-                        Block::Solid(c) => SOLID | c.to_hex(),
+                        Block::Solid(c) => SOLID | darken(c.to_hex(), damage(pos)),
                     });
                 }
             }
@@ -59,8 +65,10 @@ impl Neighbourhood {
         }
         let int = |i: usize| i32::from_le_bytes(bytes[i..i + 4].try_into().unwrap());
         let cells = bytes[12..]
-            .chunks_exact(4)
-            .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| u32::from_le_bytes(*c))
             .collect();
         Some(Self {
             chunk: ChunkPos::new(int(0), int(4), int(8)),
@@ -72,6 +80,16 @@ impl Neighbourhood {
         let (x, y, z) = ((x + 1) as usize, (y + 1) as usize, (z + 1) as usize);
         self.cells[x + y * SIDE + z * SIDE * SIDE]
     }
+}
+
+/// Darken an RGB colour by up to 60% for blocks at full damage.
+fn darken(rgb: u32, damage: u8) -> u32 {
+    if damage == 0 {
+        return rgb;
+    }
+    let keep = 1.0 - 0.6 * (damage.min(100) as f32 / 100.0);
+    let ch = |shift: u32| ((((rgb >> shift) & 0xFF) as f32 * keep) as u32) << shift;
+    ch(16) | ch(8) | ch(0)
 }
 
 /// One vertex: local position (0..=32) plus face index, and RGBA colour.
@@ -360,6 +378,24 @@ mod tests {
             m.water.chunks(4).all(|q| q[0].pos[3] != 5),
             "no bottom faces against the floor"
         );
+    }
+
+    #[test]
+    fn damaged_blocks_are_darker() {
+        let mut w = world();
+        let pos = BlockPos::new(5, 5, 10);
+        w.place_block(pos, Rgb::from_hex(0xC8C8C8)).unwrap();
+        let n = Neighbourhood::gather_damaged(&w, ChunkPos::new(0, 0, 0), |p| {
+            if p == pos { 50 } else { 0 }
+        });
+        let m = mesh(&n);
+        let top = m
+            .opaque
+            .chunks(4)
+            .find(|q| q[0].pos[3] == 4 && q[0].pos[2] == 11)
+            .expect("top face of the block");
+        assert!(top[0].colour[0] < 0xC8, "{:?}", top[0].colour);
+        assert_eq!(darken(0xC8C8C8, 0), 0xC8C8C8);
     }
 
     #[test]

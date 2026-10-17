@@ -27,18 +27,18 @@
 
 ## 4. Client
 
-- [ ] 4.1 New bindings and settings: tools 1–3, wheel, primary/secondary, reload, pick colour, palette arrows, team and weapon choice keys, fine placement (Alt)
-- [ ] 4.2 Send the extended input (buttons, tool, view_tick) and choice messages; handle all new server messages in the session
-- [ ] 4.3 Local tool prediction (ammo, cooldowns, reload) corrected by `OwnState` with replay; recoil applied to the view
-- [ ] 4.4 Block damage map with client-side fading; darken damaged blocks in the mesher and re-mesh affected chunks
-- [ ] 4.5 Rendering: tracer line pipeline, team-coloured player boxes with a held-tool box, first-person placeholder tools
-- [ ] 4.6 HUD: health, ammo, tool bar, block count and colour, AoS-layout palette, crosshair, kill feed, damage flash
-- [ ] 4.7 Screens: respawn countdown with weapon choice, team choice, weapon choice
-- [ ] 4.8 Block placement preview: outline of the cells that will be filled (1 m or 0.5 m)
+- [x] 4.1 New bindings and settings: tools 1–3, wheel, primary/secondary, reload, pick colour, palette arrows, team and weapon choice keys, fine placement (Alt)
+- [x] 4.2 Send the extended input (buttons, tool, view_tick) and choice messages; handle all new server messages in the session
+- [x] 4.3 Local tool prediction (ammo, cooldowns, reload) corrected by `OwnState` with replay; recoil applied to the view
+- [x] 4.4 Block damage map with client-side fading; darken damaged blocks in the mesher and re-mesh affected chunks
+- [x] 4.5 Rendering: tracer line pipeline, team-coloured player boxes with a held-tool box, first-person placeholder tools
+- [x] 4.6 HUD: health, ammo, tool bar, block count and colour, AoS-layout palette, crosshair, kill feed, damage flash
+- [x] 4.7 Screens: respawn countdown with weapon choice, team choice, weapon choice
+- [x] 4.8 Block placement preview: outline of the cells that will be filled (1 m or 0.5 m)
 
 ## 5. Docs and checks
 
-- [ ] 5.1 Record the building decisions in `docs/decisions.md` and new follow-ups in `docs/improvements/`
+- [x] 5.1 Record the building decisions in `docs/decisions.md` and new follow-ups in `docs/improvements/`
 - [ ] 5.2 Check weapon, spade and block values against BetterSpades and piqueserver; record any differences in design.md
-- [ ] 5.3 End-to-end test: two headless clients on opposite teams, one shoots the other to death, the victim respawns after 5 s
+- [x] 5.3 End-to-end test: two headless clients on opposite teams, one shoots the other to death, the victim respawns after 5 s
 - [ ] 5.4 Manual play test in the browser: build, dig, shoot each gun, die, respawn, switch teams

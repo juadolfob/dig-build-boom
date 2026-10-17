@@ -21,11 +21,26 @@ pub enum Action {
     Crouch,
     Sprint,
     Sneak,
+    /// Secondary use: aim with the gun, dig a column with the spade.
     Aim,
+    /// Primary use: fire, swing, place.
+    Use,
+    Reload,
+    Spade,
+    Blocks,
+    Gun,
+    PickColour,
+    FinePlace,
+    PaletteLeft,
+    PaletteRight,
+    PaletteUp,
+    PaletteDown,
+    TeamMenu,
+    WeaponMenu,
 }
 
 impl Action {
-    pub const ALL: [Action; 9] = [
+    pub const ALL: [Action; 22] = [
         Action::Forward,
         Action::Back,
         Action::Left,
@@ -34,7 +49,20 @@ impl Action {
         Action::Crouch,
         Action::Sprint,
         Action::Sneak,
+        Action::Use,
         Action::Aim,
+        Action::Reload,
+        Action::Spade,
+        Action::Blocks,
+        Action::Gun,
+        Action::PickColour,
+        Action::FinePlace,
+        Action::PaletteLeft,
+        Action::PaletteRight,
+        Action::PaletteUp,
+        Action::PaletteDown,
+        Action::TeamMenu,
+        Action::WeaponMenu,
     ];
 
     pub fn label(self) -> &'static str {
@@ -47,7 +75,20 @@ impl Action {
             Action::Crouch => "Crouch",
             Action::Sprint => "Sprint",
             Action::Sneak => "Sneak",
-            Action::Aim => "Aim",
+            Action::Use => "Fire / swing / place",
+            Action::Aim => "Aim / dig column",
+            Action::Reload => "Reload",
+            Action::Spade => "Spade",
+            Action::Blocks => "Blocks",
+            Action::Gun => "Gun",
+            Action::PickColour => "Pick block colour",
+            Action::FinePlace => "Place small block",
+            Action::PaletteLeft => "Palette left",
+            Action::PaletteRight => "Palette right",
+            Action::PaletteUp => "Palette up",
+            Action::PaletteDown => "Palette down",
+            Action::TeamMenu => "Choose team",
+            Action::WeaponMenu => "Choose weapon",
         }
     }
 }
@@ -65,6 +106,19 @@ pub fn default_binding(action: Action, shortcuts_locked: bool) -> &'static str {
         Action::Sprint => "ShiftLeft",
         Action::Sneak => "KeyV",
         Action::Aim => "MouseRight",
+        Action::Use => "MouseLeft",
+        Action::Reload => "KeyR",
+        Action::Spade => "Digit1",
+        Action::Blocks => "Digit2",
+        Action::Gun => "Digit3",
+        Action::PickColour => "KeyE",
+        Action::FinePlace => "AltLeft",
+        Action::PaletteLeft => "ArrowLeft",
+        Action::PaletteRight => "ArrowRight",
+        Action::PaletteUp => "ArrowUp",
+        Action::PaletteDown => "ArrowDown",
+        Action::TeamMenu => "Comma",
+        Action::WeaponMenu => "Period",
     }
 }
 
@@ -266,8 +320,10 @@ mod tests {
 
     #[test]
     fn toml_round_trip_and_bad_input() {
-        let mut s = Settings::default();
-        s.mouse_sensitivity = 2.5;
+        let mut s = Settings {
+            mouse_sensitivity: 2.5,
+            ..Settings::default()
+        };
         s.rebind(Action::Sneak, "KeyX");
         assert_eq!(Settings::from_toml(&s.to_toml()), s);
         assert_eq!(Settings::from_toml("not = [toml"), Settings::default());

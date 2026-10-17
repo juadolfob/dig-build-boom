@@ -17,16 +17,20 @@ Status: ✅ specified · 📝 in an open change · 🗓️ planned change
 | D7 | Unbreakable floor | Bottom 1 m (2 block layers) | 📝 `world/voxel-grid` |
 | D8 | Water | Real water: a non-solid block you can be submerged in, drawn slightly transparent. Static (doesn't spread); dug holes below water level fill with water. Swim, move slower, blue tint, no drowning | 📝 `world/voxel-grid`, `player/movement`, `world/map-import` |
 | D9 | Water depth | Importer deepens AoS water (default 3 m); new maps set their own water level | 📝 `world/map-import`, `world/map-format` |
-| D10 | Blocks, tools, weapons | Same as AoS 0.75 at first, in meters; rebalance for 0.5 m blocks later | 🗓️ `tools`, `weapons` |
+| D10 | Blocks, tools, weapons | Same as AoS 0.75 at first, in meters; rebalance for 0.5 m blocks later | 📝 `combat/weapons`, `tools/*` |
 | D11 | Falling blocks | Server finds cut-off groups and removes them; clients animate the fall. Designed so full physics can come later | 🗓️ `world/structural-collapse` |
-| D12 | Respawn | AoS-style timer + team and gun selection, plus short spawn protection that ends when you shoot | 🗓️ `game/rounds` |
+| D12 | Respawn | 5 s timer with weapon choice, 2 s spawn protection that ends when you shoot or swing | 📝 `player/health` |
+| D13 | Building size | One click places a **1 m block** (2×2×2, aligned to the 1 m grid); holding **Shift or Alt** places a single 0.5 m block | 📝 `tools/building` |
+| D14 | Block stock | 100 units of 0.5 m blocks (a 1 m block costs up to 8); +1 per block dug. Tune in play-testing | 📝 `tools/inventory` |
+| D15 | Spade | Left: 2 hits break a 0.5 m block. Right: 1 × 1 × 3 m column once per second. 80 damage to players | 📝 `tools/spade` |
+| D16 | Teams | Blue and Green; join the smaller team; no friendly fire; fallback spawns on the quarter lines, moved to the nearest dry ground | 📝 `game/teams` |
 
 ## Networking and hosting
 
 | # | Topic | Decision | Where |
 |---|---|---|---|
 | N1 | Position | Server decides; client predicts and corrects | 📝 `net/sync` |
-| N2 | Hits | Server decides, rewinding targets up to 250 ms | 🗓️ `weapons` |
+| N2 | Hits | Server decides, rewinding targets up to 250 ms | 📝 `combat/hit-detection` |
 | N3 | Transport | WebSocket (`wss://` with a normal certificate) + WebTransport with a self-signed certificate fingerprint for servers without a domain; `ws://` for local play | 📝 `net/protocol` |
 | N4 | Max players | Configurable, default 32, network budget planned for 64 | 📝 `net/sync` |
 | N5 | Version mismatch | Server rejects; browser client reloads to get the matching version | 📝 `net/protocol` |

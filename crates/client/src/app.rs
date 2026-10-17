@@ -5,8 +5,10 @@ use std::sync::Arc;
 
 use glam::Vec3;
 use web_time::Instant;
-use webspades_proto::{PROTOCOL_VERSION, Reject};
+use webspades_proto::{ClientMsg, PROTOCOL_VERSION, Reject};
 use webspades_sim::movement::{MoveInput, TICK};
+use webspades_sim::ray::view_direction;
+use webspades_sim::tools::{Tool, ToolInput, Weapon};
 use webspades_sim::{Block, BlockPos};
 use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, WindowEvent};
@@ -14,12 +16,14 @@ use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::keyboard::PhysicalKey;
 use winit::window::{CursorGrabMode, Window, WindowId};
 
+use crate::hud::{self, HudAction, HudState};
 use crate::mesher::Mesher;
 use crate::net::{Address, Connection, NetEvent};
 use crate::platform::{self, Lookup, Storage};
-use crate::render::{BoxInstance, Frame, Renderer};
-use crate::session::{Phase, Session};
+use crate::render::{Frame, Renderer};
+use crate::session::{Life, Phase, Session};
 use crate::settings::{Action, RADIANS_PER_PIXEL, Settings};
+use crate::visuals;
 
 /// Most fixed ticks simulated in one frame (avoids a spiral after a long stall).
 const MAX_TICKS_PER_FRAME: u32 = 8;
@@ -96,6 +100,11 @@ struct App {
     last_frame: Instant,
     accumulator: f32,
     fps: f32,
+    /// Tool the player has selected.
+    tool: Tool,
+    hud: HudState,
+    /// Held-tool kick after firing, 0-1.
+    kick: f32,
 }
 
 impl App {
@@ -142,6 +151,9 @@ impl App {
             last_frame: Instant::now(),
             accumulator: 0.0,
             fps: 0.0,
+            tool: Tool::Gun,
+            hud: HudState::default(),
+            kick: 0.0,
         }
     }
 
@@ -234,9 +246,22 @@ impl App {
             crouch: on(Action::Crouch),
             sprint: on(Action::Sprint),
             sneak: on(Action::Sneak),
-            aim: on(Action::Aim),
+            aim: on(Action::Aim) && self.tool == Tool::Gun,
             yaw: self.yaw,
             pitch: self.pitch,
+        }
+    }
+
+    fn tool_input(&self) -> ToolInput {
+        let locked = platform::shortcuts_locked();
+        let on = |a: Action| self.grabbed && self.held.contains(&self.settings.binding(a, locked));
+        ToolInput {
+            tool: self.tool,
+            primary: on(Action::Use),
+            secondary: on(Action::Aim),
+            reload: on(Action::Reload),
+            fine: on(Action::Sprint) || on(Action::FinePlace),
+            crouch: on(Action::Crouch),
         }
     }
 
@@ -247,14 +272,86 @@ impl App {
                 self.save_settings();
                 return;
             }
+            let locked = platform::shortcuts_locked();
+            let triggered: Vec<Action> = Action::ALL
+                .into_iter()
+                .filter(|a| self.settings.binding(*a, locked) == name)
+                .collect();
+            if !self.held.contains(&name) {
+                for action in triggered {
+                    self.trigger(action);
+                }
+            }
             self.held.insert(name);
         } else {
             self.held.remove(&name);
         }
     }
 
+    /// One-shot actions on key press.
+    fn trigger(&mut self, action: Action) {
+        let dead = self
+            .game
+            .as_ref()
+            .is_some_and(|g| matches!(g.session.life, Life::Dead { .. }));
+        let mut send = None;
+        match action {
+            Action::Spade | Action::Blocks | Action::Gun if dead => {
+                let weapon = match action {
+                    Action::Spade => Weapon::Rifle,
+                    Action::Blocks => Weapon::Smg,
+                    _ => Weapon::Shotgun,
+                };
+                send = Some(ClientMsg::ChooseWeapon {
+                    weapon: weapon.to_u8(),
+                });
+            }
+            Action::Spade => self.tool = Tool::Spade,
+            Action::Blocks => self.tool = Tool::Block,
+            Action::Gun => self.tool = Tool::Gun,
+            Action::PickColour => send = Some(ClientMsg::PickColour),
+            Action::PaletteLeft
+            | Action::PaletteRight
+            | Action::PaletteUp
+            | Action::PaletteDown => {
+                let (rows, cols) = match action {
+                    Action::PaletteLeft => (0, -1),
+                    Action::PaletteRight => (0, 1),
+                    Action::PaletteUp => (-1, 0),
+                    _ => (1, 0),
+                };
+                let rgb = self.hud.move_palette(rows, cols);
+                send = Some(ClientMsg::SetColour { rgb });
+            }
+            Action::TeamMenu => {
+                self.hud.team_menu = !self.hud.team_menu;
+                self.release_mouse();
+            }
+            Action::WeaponMenu => {
+                self.hud.weapon_menu = !self.hud.weapon_menu;
+                self.release_mouse();
+            }
+            _ => {}
+        }
+        if let (Some(msg), Some(game)) = (send, &mut self.game) {
+            game.session.send(msg);
+        }
+    }
+
+    fn apply_hud(&mut self, actions: Vec<HudAction>) {
+        let Some(game) = &mut self.game else { return };
+        for action in actions {
+            game.session.send(match action {
+                HudAction::ChooseTeam(team) => ClientMsg::ChooseTeam { team },
+                HudAction::ChooseWeapon(w) => ClientMsg::ChooseWeapon { weapon: w.to_u8() },
+                HudAction::SetColour(rgb) => ClientMsg::SetColour { rgb },
+            });
+        }
+    }
+
     fn update(&mut self, dt: f32) {
         let input = self.move_input();
+        let tools = self.tool_input();
         let Some(game) = &mut self.game else { return };
 
         let mut closed = None;
@@ -303,9 +400,16 @@ impl App {
         // Fixed-rate prediction.
         self.accumulator = (self.accumulator + dt).min(TICK * MAX_TICKS_PER_FRAME as f32);
         while self.accumulator >= TICK {
-            game.session.fixed_tick(input);
+            game.session.fixed_tick(input, tools);
             self.accumulator -= TICK;
         }
+        let recoil = game.session.take_recoil();
+        if recoil != [0.0, 0.0] {
+            self.pitch = (self.pitch + recoil[0]).clamp(-1.55, 1.55);
+            self.yaw = (self.yaw + recoil[1]).rem_euclid(std::f32::consts::TAU);
+            self.kick = 1.0;
+        }
+        self.kick = (self.kick - dt * 8.0).max(0.0);
         game.session.advance(dt);
         for msg in game.session.take_outbox() {
             game.conn.send(&msg);
@@ -314,8 +418,10 @@ impl App {
         // Meshing.
         let dirty = game.session.take_dirty();
         if let Some(world) = &game.session.world {
-            self.mesher.request(world, dirty);
-            let done = self.mesher.finished(world);
+            let session = &game.session;
+            let damage = |p: BlockPos| session.damage_at(p);
+            self.mesher.request(world, dirty, &damage);
+            let done = self.mesher.finished(world, &damage);
             if let Some(r) = &mut self.renderer {
                 for (pos, mesh) in done {
                     r.upload_chunk(pos, &mesh);
@@ -345,28 +451,23 @@ impl App {
         let eye = session.eye();
         let underwater = world.block(BlockPos::containing(eye)) == Block::Water;
         let p = session.params();
-        let boxes = session
-            .remote_views()
-            .into_iter()
-            .map(|v| {
-                let height = if v.crouched {
-                    p.crouched_height
-                } else {
-                    p.standing_height
-                };
-                let hue = v.id as f32 * 0.618;
-                BoxInstance {
-                    base: v.pos,
-                    size: [p.half_width * 2.0, p.half_width * 2.0, height],
-                    colour: [
-                        0.5 + 0.5 * (hue * std::f32::consts::TAU).sin(),
-                        0.5 + 0.5 * (hue * std::f32::consts::TAU + 2.1).sin(),
-                        0.5 + 0.5 * (hue * std::f32::consts::TAU + 4.2).sin(),
-                        1.0,
-                    ],
-                }
-            })
-            .collect();
+        let boxes = visuals::player_boxes(&session.remote_views(), p);
+        let mut lines = visuals::tracer_lines(&session.tracers);
+        let mut view_boxes = Vec::new();
+        if session.alive() {
+            let tools = &session.tools;
+            if self.tool == Tool::Block {
+                let fine = self.tool_input().fine;
+                let cells = visuals::placement_cells(
+                    world,
+                    session.body.eye(p),
+                    view_direction(self.yaw, self.pitch),
+                    fine,
+                );
+                lines.extend(visuals::outline(&cells, [1.0, 1.0, 1.0, 0.8]));
+            }
+            view_boxes = visuals::held_tool(self.tool, tools.weapon, tools.colour, self.kick);
+        }
         Some(Frame {
             eye: Vec3::from(eye),
             yaw: self.yaw,
@@ -375,6 +476,8 @@ impl App {
             fog_rgb: session.fog,
             underwater,
             boxes,
+            lines,
+            view_boxes,
         })
     }
 
@@ -385,20 +488,32 @@ impl App {
         if !in_game {
             self.connect_window(ctx);
         }
-        if let Some(game) = &self.game {
-            if let Some(status) = &game.status {
-                egui::Area::new(egui::Id::unique("status"))
-                    .anchor(egui::Align2::CENTER_TOP, [0.0, 16.0])
-                    .show(ctx, |ui| {
-                        ui.label(
-                            egui::RichText::new(status)
-                                .size(18.0)
-                                .color(egui::Color32::WHITE),
-                        );
-                    });
-            }
+        if let Some(game) = &self.game
+            && let Some(status) = &game.status
+        {
+            egui::Area::new(egui::Id::unique("status"))
+                .anchor(egui::Align2::CENTER_TOP, [0.0, 16.0])
+                .show(ctx, |ui| {
+                    ui.label(
+                        egui::RichText::new(status)
+                            .size(18.0)
+                            .color(egui::Color32::WHITE),
+                    );
+                });
         }
-        if playing && !self.grabbed && !self.ui.menu_open {
+        if playing {
+            let actions = match &self.game {
+                Some(game) => hud::draw(ctx, &game.session, &mut self.hud),
+                None => Vec::new(),
+            };
+            self.apply_hud(actions);
+        }
+        if playing
+            && !self.grabbed
+            && !self.ui.menu_open
+            && !self.hud.team_menu
+            && !self.hud.weapon_menu
+        {
             egui::Area::new(egui::Id::unique("click"))
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ctx, |ui| {
@@ -412,12 +527,8 @@ impl App {
         if playing && self.grabbed {
             let painter = ctx.layer_painter(egui::LayerId::new(
                 egui::Order::Foreground,
-                egui::Id::unique("crosshair"),
+                egui::Id::unique("fps"),
             ));
-            let c = ctx.content_rect().center();
-            let stroke = egui::Stroke::new(2.0, egui::Color32::WHITE);
-            painter.line_segment([c - egui::vec2(8.0, 0.0), c + egui::vec2(8.0, 0.0)], stroke);
-            painter.line_segment([c - egui::vec2(0.0, 8.0), c + egui::vec2(0.0, 8.0)], stroke);
             painter.text(
                 ctx.content_rect().left_top() + egui::vec2(8.0, 8.0),
                 egui::Align2::LEFT_TOP,
@@ -813,6 +924,18 @@ impl ApplicationHandler<UserEvent> for App {
                     self.press(name, state == ElementState::Pressed);
                 }
             }
+            WindowEvent::MouseWheel { delta, .. } if self.grabbed => {
+                let steps = match delta {
+                    winit::event::MouseScrollDelta::LineDelta(_, y) => y,
+                    winit::event::MouseScrollDelta::PixelDelta(p) => (p.y / 40.0) as f32,
+                };
+                if steps.abs() >= 0.5 {
+                    let order = [Tool::Spade, Tool::Block, Tool::Gun];
+                    let i = order.iter().position(|t| *t == self.tool).unwrap_or(2) as i32;
+                    let next = (i - steps.signum() as i32).rem_euclid(3);
+                    self.tool = order[next as usize];
+                }
+            }
             WindowEvent::MouseInput { state, button, .. } => {
                 let name = match button {
                     MouseButton::Left => "MouseLeft",
@@ -831,6 +954,8 @@ impl ApplicationHandler<UserEvent> for App {
                     && !self.ui.menu_open
                     && !self.ui.show_settings
                     && !self.ui.show_controls
+                    && !self.hud.team_menu
+                    && !self.hud.weapon_menu
                     && !self.egui_ctx.is_pointer_over_egui()
                 {
                     // Grabbing must happen inside the click for browsers to allow it.
@@ -842,17 +967,17 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn device_event(&mut self, _event_loop: &ActiveEventLoop, _id: DeviceId, event: DeviceEvent) {
-        if let DeviceEvent::MouseMotion { delta } = event {
-            if self.grabbed {
-                let k = self.settings.mouse_sensitivity * RADIANS_PER_PIXEL;
-                let dy = if self.settings.invert_y {
-                    -delta.1
-                } else {
-                    delta.1
-                };
-                self.yaw = (self.yaw - delta.0 as f32 * k).rem_euclid(std::f32::consts::TAU);
-                self.pitch = (self.pitch - dy as f32 * k).clamp(-1.55, 1.55);
-            }
+        if let DeviceEvent::MouseMotion { delta } = event
+            && self.grabbed
+        {
+            let k = self.settings.mouse_sensitivity * RADIANS_PER_PIXEL;
+            let dy = if self.settings.invert_y {
+                -delta.1
+            } else {
+                delta.1
+            };
+            self.yaw = (self.yaw - delta.0 as f32 * k).rem_euclid(std::f32::consts::TAU);
+            self.pitch = (self.pitch - dy as f32 * k).clamp(-1.55, 1.55);
         }
     }
 

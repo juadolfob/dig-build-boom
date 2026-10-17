@@ -618,3 +618,31 @@ fn rewind_is_capped_at_250_ms() {
         "clamped to 250 ms, when b had already moved"
     );
 }
+
+#[test]
+fn fallback_spawn_avoids_water() {
+    let mut world = World::new(WorldSize::new(256, 256, 64)).unwrap();
+    world.set_water_level(Some(7)).unwrap();
+    for x in 0..256 {
+        for y in 0..256 {
+            // A lake covers the west half; dry land starts at x = 80 blocks (40 m).
+            let cell = if x < 80 { Cell::Water } else { Cell::DIRT };
+            for z in 2..8 {
+                world.set_cell_raw(BlockPos::new(x, y, z), cell);
+            }
+        }
+    }
+    world.compact();
+    let game = Game::new(
+        MapFile::from_world(&world, MapMetadata::default()),
+        GameConfig::default(),
+    )
+    .unwrap();
+    let blue = game.spawn_point(0);
+    assert_eq!(blue[0], 40.0, "nearest dry column east of the lake");
+    assert!(
+        game.world
+            .block(BlockPos::containing([blue[0], blue[1], blue[2] - 0.1]))
+            .is_solid()
+    );
+}

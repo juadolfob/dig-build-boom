@@ -4,18 +4,57 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use webspades_proto::{
-    BodyState, ClientMsg, INPUT_REDUNDANCY, InputFrame, PROTOCOL_VERSION, PlayerId, Reject,
-    RemotePlayer, ServerMsg,
+    BodyState, ClientMsg, INPUT_REDUNDANCY, InputFrame, KillCause, PROTOCOL_VERSION, PlayerId,
+    Reject, RemotePlayer, ServerMsg,
 };
 use webspades_sim::coords::ChunkPos;
 use webspades_sim::map::{ChunkBody, ContentHash, MapFile, MapHeader, decode_chunk};
 use webspades_sim::movement::{self, MoveInput, MovementParams, PlayerBody, TICK};
+use webspades_sim::ray::{cast_blocks, view_direction};
+use webspades_sim::tools::{
+    Tool, ToolAction, ToolInput, ToolState, Weapon, pellet_direction, rules,
+};
 use webspades_sim::{BlockPos, World, WorldSize};
 
 /// Corrections are blended over this long (s).
 pub const CORRECTION_TIME: f32 = 0.1;
 /// Other players are drawn this many server ticks behind the newest update.
 const INTERP_DELAY_TICKS: f32 = 6.0;
+/// Kill feed entries stay this long (s).
+pub const KILL_FEED_TIME: f32 = 6.0;
+/// Tracers fade over this long (s).
+pub const TRACER_TIME: f32 = 0.15;
+/// Damage flash fades over this long (s).
+pub const FLASH_TIME: f32 = 0.5;
+
+/// The local player's life.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Life {
+    /// Waiting to be spawned for the first time.
+    Waiting,
+    Alive,
+    /// Seconds until respawning.
+    Dead {
+        respawn_in: f32,
+    },
+}
+
+/// One kill feed line.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KillEntry {
+    pub killer: Option<(String, u8)>,
+    pub victim: (String, u8),
+    pub cause: KillCause,
+    pub age: f32,
+}
+
+/// A bullet's visible path.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tracer {
+    pub from: [f32; 3],
+    pub to: [f32; 3],
+    pub age: f32,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Phase {
@@ -32,7 +71,9 @@ pub enum Phase {
 #[derive(Debug)]
 pub struct Remote {
     pub name: String,
+    pub team: u8,
     pub spawned: bool,
+    pub colour: u32,
     snapshots: VecDeque<(u32, RemotePlayer)>,
 }
 
@@ -44,6 +85,9 @@ pub struct RemoteView {
     pub yaw: f32,
     pub pitch: f32,
     pub crouched: bool,
+    pub team: u8,
+    pub tool: Tool,
+    pub colour: u32,
 }
 
 #[derive(Debug)]
@@ -69,6 +113,19 @@ pub struct Session {
     since_sent: f32,
     dirty: BTreeSet<ChunkPos>,
     map_to_cache: Option<(ContentHash, Vec<u8>)>,
+    pub life: Life,
+    pub team: u8,
+    pub health: u8,
+    pub tools: ToolState,
+    /// Weapon chosen for the next life.
+    pub next_weapon: Weapon,
+    pub kill_feed: VecDeque<KillEntry>,
+    pub tracers: Vec<Tracer>,
+    /// Damage flash strength, 0-1.
+    pub flash: f32,
+    /// Damaged blocks: damage and seconds since the last hit.
+    pub block_damage: BTreeMap<BlockPos, (u8, f32)>,
+    recoil: [f32; 2],
 }
 
 impl Session {
@@ -98,7 +155,68 @@ impl Session {
             since_sent: 0.0,
             dirty: BTreeSet::new(),
             map_to_cache: None,
+            life: Life::Waiting,
+            team: 0,
+            health: 0,
+            tools: ToolState::new(Weapon::Rifle, 0x7F7F7F),
+            next_weapon: Weapon::Rifle,
+            kill_feed: VecDeque::new(),
+            tracers: Vec::new(),
+            flash: 0.0,
+            block_damage: BTreeMap::new(),
+            recoil: [0.0, 0.0],
         }
+    }
+
+    /// Recoil to add to the view (pitch, yaw) since the last call.
+    pub fn take_recoil(&mut self) -> [f32; 2] {
+        std::mem::take(&mut self.recoil)
+    }
+
+    pub fn alive(&self) -> bool {
+        self.life == Life::Alive
+    }
+
+    /// Display name and team of a player.
+    pub fn name_of(&self, id: PlayerId) -> (String, u8) {
+        if Some(id) == self.id {
+            return ("You".into(), self.team);
+        }
+        self.remotes
+            .get(&id)
+            .map(|r| (r.name.clone(), r.team))
+            .unwrap_or_else(|| (format!("#{id}"), 0))
+    }
+
+    /// Damage (0-100) of a block, for drawing.
+    pub fn damage_at(&self, pos: BlockPos) -> u8 {
+        self.block_damage.get(&pos).map_or(0, |d| d.0)
+    }
+
+    /// Queue a choice message (team, weapon, colour, colour pick).
+    pub fn send(&mut self, msg: ClientMsg) {
+        if let ClientMsg::ChooseWeapon { weapon } = msg {
+            self.next_weapon = Weapon::from_u8(weapon);
+        }
+        if let ClientMsg::SetColour { rgb } = msg {
+            self.tools.colour = rgb;
+        }
+        self.outbox.push(msg);
+    }
+
+    fn add_tracer(&mut self, from: [f32; 3], dir: [f32; 3]) {
+        let Some(world) = &self.world else { return };
+        let len = cast_blocks(world, from, dir, rules::BULLET_RANGE)
+            .map_or(rules::BULLET_RANGE, |h| h.distance);
+        self.tracers.push(Tracer {
+            from,
+            to: [
+                from[0] + dir[0] * len,
+                from[1] + dir[1] * len,
+                from[2] + dir[2] * len,
+            ],
+            age: 0.0,
+        });
     }
 
     pub fn params(&self) -> &MovementParams {
@@ -177,12 +295,18 @@ impl Session {
                 self.header = Some(map);
             }
             ServerMsg::Reject(r) => self.phase = Phase::Rejected(r),
-            ServerMsg::PlayerJoined { id, name } => {
+            ServerMsg::PlayerJoined { id, name, team } => {
+                if Some(id) == self.id {
+                    self.team = team;
+                    return;
+                }
                 self.remotes.insert(
                     id,
                     Remote {
                         name,
+                        team,
                         spawned: false,
+                        colour: 0x7F7F7F,
                         snapshots: VecDeque::new(),
                     },
                 );
@@ -229,17 +353,32 @@ impl Session {
                 self.end_of_stream = true;
                 self.prepare_cache();
             }
-            ServerMsg::Spawned { id, pos } => {
+            ServerMsg::Spawned {
+                id,
+                pos,
+                team,
+                weapon,
+            } => {
                 if Some(id) == self.id {
                     self.body = PlayerBody::new(pos);
                     self.pending.clear();
                     self.phase = Phase::Playing;
+                    self.life = Life::Alive;
+                    self.team = team;
+                    self.health = rules::MAX_HEALTH;
+                    self.tools = ToolState::new(Weapon::from_u8(weapon), self.tools.colour);
                 } else if let Some(r) = self.remotes.get_mut(&id) {
                     r.spawned = true;
+                    r.team = team;
                     r.snapshots.clear();
                 }
             }
-            ServerMsg::OwnState { ack, state } => self.reconcile(ack, state),
+            ServerMsg::OwnState {
+                ack,
+                state,
+                tools,
+                health,
+            } => self.reconcile(ack, state, tools, health),
             ServerMsg::Players { tick, players } => {
                 if self.latest_tick.is_none() {
                     self.render_tick = tick as f32 - INTERP_DELAY_TICKS;
@@ -265,6 +404,59 @@ impl Session {
             }
             ServerMsg::FogColour { rgb } => self.fog = rgb,
             ServerMsg::KeepAlive => {}
+            ServerMsg::TeamChanged { id, team } => {
+                if Some(id) == self.id {
+                    self.team = team;
+                } else if let Some(r) = self.remotes.get_mut(&id) {
+                    r.team = team;
+                }
+            }
+            ServerMsg::Killed {
+                killer,
+                victim,
+                cause,
+            } => {
+                let entry = KillEntry {
+                    killer: killer.map(|k| self.name_of(k)),
+                    victim: self.name_of(victim),
+                    cause,
+                    age: 0.0,
+                };
+                self.kill_feed.push_back(entry);
+                while self.kill_feed.len() > 6 {
+                    self.kill_feed.pop_front();
+                }
+                if Some(victim) == self.id {
+                    self.life = Life::Dead {
+                        respawn_in: rules::RESPAWN as f32 * TICK,
+                    };
+                    self.health = 0;
+                    self.pending.clear();
+                } else if let Some(r) = self.remotes.get_mut(&victim) {
+                    r.spawned = false;
+                }
+            }
+            ServerMsg::Damaged { amount, health, .. } => {
+                self.health = health;
+                self.flash = (self.flash + amount as f32 / 60.0).min(1.0);
+            }
+            ServerMsg::Shot {
+                origin, directions, ..
+            } => {
+                for dir in directions {
+                    self.add_tracer(origin, dir);
+                }
+            }
+            ServerMsg::BlockDamage { pos, damage } => {
+                let pos = BlockPos::new(pos[0] as i32, pos[1] as i32, pos[2] as i32);
+                self.block_damage.insert(pos, (damage, 0.0));
+                self.dirty.insert(pos.chunk());
+            }
+            ServerMsg::HeldTool { id, colour, .. } => {
+                if let Some(r) = self.remotes.get_mut(&id) {
+                    r.colour = colour;
+                }
+            }
         }
     }
 
@@ -290,16 +482,37 @@ impl Session {
     }
 
     /// Run one fixed tick of local prediction with this tick's input.
-    pub fn fixed_tick(&mut self, input: MoveInput) {
-        if self.phase != Phase::Playing {
+    pub fn fixed_tick(&mut self, input: MoveInput, tools: ToolInput) {
+        if self.phase != Phase::Playing || self.life != Life::Alive {
             return;
         }
         let Some(world) = &self.world else { return };
         let seq = self.next_seq;
         self.next_seq = self.next_seq.wrapping_add(1);
-        let frame = InputFrame::from(input);
+        let frame = InputFrame::new(input, tools);
         // Predict with exactly what the server will see.
-        movement::tick(world, &mut self.body, &MoveInput::from(frame), &self.params);
+        let movement_input = MoveInput::from(frame);
+        movement::tick(world, &mut self.body, &movement_input, &self.params);
+        if let Some(ToolAction::Fire) = self.tools.tick(seq as u64, frame.tools()) {
+            let spec = self.tools.spec();
+            let eye = self.body.eye(&self.params);
+            let view = view_direction(movement_input.yaw, movement_input.pitch);
+            for i in 0..spec.pellets {
+                let dir = pellet_direction(
+                    view,
+                    &spec,
+                    movement_input.aim,
+                    self.body.crouched,
+                    self.id.unwrap_or(0),
+                    seq,
+                    i,
+                );
+                self.add_tracer(eye, dir);
+            }
+            let side = if seq.is_multiple_of(2) { 1.0 } else { -1.0 };
+            self.recoil[0] += spec.recoil_pitch;
+            self.recoil[1] += spec.recoil_yaw * side;
+        }
         self.pending.push_back((seq, frame));
         let recent: Vec<(u32, InputFrame)> = self
             .pending
@@ -311,12 +524,14 @@ impl Session {
             .collect();
         self.outbox.push(ClientMsg::Input {
             first_seq: recent[0].0,
+            view_tick: self.render_tick.max(0.0) as u32,
             frames: recent.iter().map(|(_, f)| *f).collect(),
         });
         self.render_tick += 1.0;
     }
 
-    fn reconcile(&mut self, ack: u32, state: BodyState) {
+    fn reconcile(&mut self, ack: u32, state: BodyState, tools: ToolState, health: u8) {
+        self.health = health;
         let Some(world) = &self.world else { return };
         let before = self.render_position();
         while self
@@ -327,13 +542,15 @@ impl Session {
             self.pending.pop_front();
         }
         self.body = state.into();
-        for (_, frame) in &self.pending {
+        self.tools = tools;
+        for (seq, frame) in &self.pending {
             movement::tick(
                 world,
                 &mut self.body,
                 &MoveInput::from(*frame),
                 &self.params,
             );
+            self.tools.tick(*seq as u64, frame.tools());
         }
         let after = self.body.pos;
         let error = [
@@ -368,6 +585,31 @@ impl Session {
     /// Advance real time (for blending, interpolation and keep-alives).
     pub fn advance(&mut self, dt: f32) {
         self.correction_left = (self.correction_left - dt).max(0.0);
+        if let Life::Dead { respawn_in } = &mut self.life {
+            *respawn_in = (*respawn_in - dt).max(0.0);
+        }
+        self.flash = (self.flash - dt / FLASH_TIME).max(0.0);
+        for t in &mut self.tracers {
+            t.age += dt;
+        }
+        self.tracers.retain(|t| t.age < TRACER_TIME);
+        for k in &mut self.kill_feed {
+            k.age += dt;
+        }
+        self.kill_feed.retain(|k| k.age < KILL_FEED_TIME);
+        let heal = rules::BLOCK_HEAL as f32 * TICK;
+        let mut healed = Vec::new();
+        self.block_damage.retain(|pos, (_, age)| {
+            *age += dt;
+            let keep = *age < heal;
+            if !keep {
+                healed.push(*pos);
+            }
+            keep
+        });
+        for pos in healed {
+            self.dirty.insert(pos.chunk());
+        }
         self.since_sent += dt;
         if self.since_sent >= 1.0 && self.id.is_some() && self.outbox.is_empty() {
             self.outbox.push(ClientMsg::KeepAlive);
@@ -403,6 +645,9 @@ impl Session {
                     yaw: b.1.yaw(),
                     pitch: lerp(a.1.pitch(), b.1.pitch()),
                     crouched: b.1.flags & 1 != 0,
+                    team: r.team,
+                    tool: Tool::from_u8(b.1.tool),
+                    colour: r.colour,
                 })
             })
             .collect()
@@ -450,6 +695,8 @@ mod tests {
         s.handle(ServerMsg::Spawned {
             id: 0,
             pos: [16.0, 16.0, 4.001],
+            team: 0,
+            weapon: 0,
         });
         s.take_outbox();
         s
@@ -499,7 +746,7 @@ mod tests {
             ..Default::default()
         };
         for _ in 0..30 {
-            client.fixed_tick(fwd);
+            client.fixed_tick(fwd, ToolInput::default());
         }
         // Server has processed the first 20 inputs.
         let wire = MoveInput::from(InputFrame::from(fwd));
@@ -510,6 +757,8 @@ mod tests {
         client.handle(ServerMsg::OwnState {
             ack: 19,
             state: server_body.into(),
+            tools: client.tools,
+            health: 100,
         });
         assert_eq!(client.render_position(), before);
         assert_eq!(client.correction_left, 0.0);
@@ -520,10 +769,13 @@ mod tests {
         let file = map();
         let mut client = joined(&file);
         for _ in 0..10 {
-            client.fixed_tick(MoveInput {
-                forward: true,
-                ..Default::default()
-            });
+            client.fixed_tick(
+                MoveInput {
+                    forward: true,
+                    ..Default::default()
+                },
+                ToolInput::default(),
+            );
         }
         let drawn = client.render_position();
         // The server says the player never moved (say a block was in the way).
@@ -532,6 +784,8 @@ mod tests {
         client.handle(ServerMsg::OwnState {
             ack: 9,
             state: server_body.into(),
+            tools: client.tools,
+            health: 100,
         });
         assert_eq!(client.render_position(), drawn, "no visible jump at first");
         client.advance(0.05);
@@ -548,11 +802,12 @@ mod tests {
         s.handle(ServerMsg::PlayerJoined {
             id: 1,
             name: "other".into(),
+            team: 1,
         });
         let at = |x: f32| {
             let mut b = PlayerBody::new([x, 10.0, 4.0]);
             b.crouched = false;
-            RemotePlayer::quantise(1, &b, 0.0, 0.0)
+            RemotePlayer::quantise(1, &b, 0.0, 0.0, 0)
         };
         for (i, tick) in (100..=120).step_by(2).enumerate() {
             s.handle(ServerMsg::Players {
@@ -571,11 +826,13 @@ mod tests {
         let file = map();
         let mut s = joined(&file);
         for _ in 0..5 {
-            s.fixed_tick(MoveInput::default());
+            s.fixed_tick(MoveInput::default(), ToolInput::default());
         }
         let out = s.take_outbox();
         match out.last() {
-            Some(ClientMsg::Input { first_seq, frames }) => {
+            Some(ClientMsg::Input {
+                first_seq, frames, ..
+            }) => {
                 assert_eq!(*first_seq, 2);
                 assert_eq!(frames.len(), INPUT_REDUNDANCY);
             }
@@ -588,5 +845,57 @@ mod tests {
         let mut s = Session::new("me");
         s.handle(ServerMsg::Reject(Reject::NameTaken));
         assert_eq!(s.phase, Phase::Rejected(Reject::NameTaken));
+    }
+
+    #[test]
+    fn firing_is_predicted_with_tracer_and_recoil() {
+        let file = map();
+        let mut s = joined(&file);
+        let fire = ToolInput {
+            tool: Tool::Gun,
+            primary: true,
+            ..Default::default()
+        };
+        s.fixed_tick(MoveInput::default(), fire);
+        assert_eq!(s.tools.magazine, 9);
+        assert_eq!(s.tracers.len(), 1);
+        let recoil = s.take_recoil();
+        assert!((recoil[0] - 0.05).abs() < 1e-6);
+        assert_eq!(s.take_recoil(), [0.0, 0.0]);
+    }
+
+    #[test]
+    fn own_death_starts_the_countdown() {
+        let file = map();
+        let mut s = joined(&file);
+        s.handle(ServerMsg::Killed {
+            killer: None,
+            victim: 0,
+            cause: KillCause::Fall,
+        });
+        assert!(matches!(s.life, Life::Dead { respawn_in } if (respawn_in - 5.0).abs() < 1e-3));
+        s.advance(2.0);
+        assert!(matches!(s.life, Life::Dead { respawn_in } if (respawn_in - 3.0).abs() < 1e-3));
+        assert_eq!(s.kill_feed.len(), 1);
+        // Inputs stop while dead.
+        s.take_outbox();
+        s.fixed_tick(MoveInput::default(), ToolInput::default());
+        assert!(s.take_outbox().is_empty());
+    }
+
+    #[test]
+    fn block_damage_fades_and_remeshes() {
+        let file = map();
+        let mut s = joined(&file);
+        s.take_dirty();
+        s.handle(ServerMsg::BlockDamage {
+            pos: [3, 3, 5],
+            damage: 50,
+        });
+        assert_eq!(s.damage_at(BlockPos::new(3, 3, 5)), 50);
+        assert_eq!(s.take_dirty(), vec![ChunkPos::new(0, 0, 0)]);
+        s.advance(10.5);
+        assert_eq!(s.damage_at(BlockPos::new(3, 3, 5)), 0);
+        assert_eq!(s.take_dirty(), vec![ChunkPos::new(0, 0, 0)]);
     }
 }

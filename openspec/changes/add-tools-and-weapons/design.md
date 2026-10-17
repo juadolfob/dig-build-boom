@@ -100,6 +100,25 @@ The client adds the recoil kick to its own pitch and yaw. The server reads those
 - **Lag compensation lets high-ping players hit you just after you reach cover**: the cap is 250 ms, as decided (N2).
 - **Box-shaped hit zones** are a simplification of AoS's model-shaped hitboxes. Acceptable until real models exist.
 
+## Verification (task 5.2)
+
+Checked against BetterSpades' client source (`weapon.c`, `player.c`, `main.c`):
+
+| Value | BetterSpades | WebSpades | Match |
+|---|---|---|---|
+| Time between shots (rifle / SMG / shotgun) | 0.5 / 0.1 / 1.0 s | 30 / 6 / 60 ticks | ✅ |
+| Magazine / reserve | 10/50, 30/120, 6/48 | same | ✅ |
+| Reload | 2.5 s, 2.5 s, 0.5 s per shell | 150, 150, 30 ticks per shell | ✅ |
+| Spread | 0.006 / 0.012 / 0.024, halved aiming, halved crouching (not shotgun) | same | ✅ |
+| Vertical recoil | 0.05 / 0.0125 / 0.1 | same (rad) | ✅ |
+| Block damage per bullet | 50 / 34 / 20 | same | ✅ |
+| Spade swing / column dig | every 0.2 s / every 1.0 s, reach 4 blocks | 12 / 60 ticks, 4 m | ✅ (reach in meters) |
+| Spade block damage | 50 (2 hits) | 50 | ✅ |
+| Build reach | 5 blocks | 5 m | ✅ (in meters) |
+| Stock | 50 blocks, 3 grenades | 100 small blocks | 🔀 by decision D14 |
+| Player damage by zone, spade player damage | not in the client (server-side) | AoS 0.75 reference values | ⚠️ not verified; check against piqueserver |
+| Pellets per shotgun shot | not in the client | 8 | ⚠️ not verified |
+
 ## Open Questions
 
 - Block stock size, to tune in play-testing (100 units).

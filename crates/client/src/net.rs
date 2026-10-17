@@ -25,10 +25,10 @@ impl Address {
         let hash = cert_hash
             .map(|h| h.trim().replace(':', "").to_ascii_lowercase())
             .filter(|h| !h.is_empty());
-        if let Some(h) = &hash {
-            if h.len() != 64 || !h.chars().all(|c| c.is_ascii_hexdigit()) {
-                return Err("the certificate fingerprint must be 64 hex characters".into());
-            }
+        if let Some(h) = &hash
+            && (h.len() != 64 || !h.chars().all(|c| c.is_ascii_hexdigit()))
+        {
+            return Err("the certificate fingerprint must be 64 hex characters".into());
         }
         if server.starts_with("ws://") || server.starts_with("wss://") {
             Ok(Address::WebSocket(server.to_owned()))

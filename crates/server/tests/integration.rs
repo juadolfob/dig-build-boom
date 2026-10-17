@@ -56,6 +56,11 @@ struct TestClient {
     others_updates: usize,
     last_ack: Option<u32>,
     last_pos: Option<[f32; 3]>,
+    /// Latest known position of other players, and the newest player-update tick.
+    others: std::collections::BTreeMap<u8, [f32; 3]>,
+    latest_tick: u32,
+    killed: Vec<(Option<u8>, u8)>,
+    spawns: Vec<u8>,
 }
 
 impl TestClient {
@@ -71,6 +76,10 @@ impl TestClient {
             others_updates: 0,
             last_ack: None,
             last_pos: None,
+            others: Default::default(),
+            latest_tick: 0,
+            killed: Vec::new(),
+            spawns: Vec::new(),
         }
     }
 
@@ -112,11 +121,25 @@ impl TestClient {
                 self.world.as_mut().unwrap().set_cell_raw(pos, cell.into());
             }
             ServerMsg::EndOfStream => self.end_of_stream = true,
-            ServerMsg::Spawned { id, pos, .. } if Some(id) == self.id => {
-                self.spawned = true;
-                self.last_pos = Some(pos);
+            ServerMsg::Spawned { id, pos, .. } => {
+                self.spawns.push(id);
+                if Some(id) == self.id {
+                    self.spawned = true;
+                    self.last_pos = Some(pos);
+                } else {
+                    self.others.insert(id, pos);
+                }
             }
-            ServerMsg::Players { players, .. } if !players.is_empty() => self.others_updates += 1,
+            ServerMsg::Killed { killer, victim, .. } => self.killed.push((killer, victim)),
+            ServerMsg::Players { players, tick } => {
+                self.latest_tick = self.latest_tick.max(tick);
+                if !players.is_empty() {
+                    self.others_updates += 1;
+                }
+                for p in players {
+                    self.others.insert(p.id, p.position());
+                }
+            }
             ServerMsg::OwnState { ack, state, .. } => {
                 self.last_ack = Some(ack);
                 self.last_pos = Some(state.pos);
@@ -324,5 +347,76 @@ async fn webtransport_and_websocket_play_together() {
     assert!(
         ws.others_updates > 0,
         "WebSocket player sees the WebTransport player"
+    );
+}
+
+#[tokio::test]
+async fn shooting_an_enemy_to_death_and_respawning() {
+    use webspades_sim::tools::{Tool, ToolInput};
+
+    let handle = server(None).await;
+    let mut a = TestClient::join(&handle, "Shooter").await;
+    let mut b = TestClient::join(&handle, "Target").await;
+    let (a_id, b_id) = (a.id.unwrap(), b.id.unwrap());
+    a.pump_for(Duration::from_millis(300)).await;
+    assert!(
+        a.others.contains_key(&b_id),
+        "shooter knows where the target is"
+    );
+
+    // Spawn protection lasts 2 s; then fire at the target's head until it dies.
+    tokio::time::sleep(Duration::from_millis(2100)).await;
+    let mut seq = 0u32;
+    let mut interval = tokio::time::interval(Duration::from_secs(1) / 60);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !a.killed.contains(&(Some(a_id), b_id)) {
+        assert!(Instant::now() < deadline, "target never died");
+        interval.tick().await;
+        let eye = {
+            let p = a.last_pos.unwrap();
+            [p[0], p[1], p[2] + 2.25]
+        };
+        let t = a.others[&b_id];
+        let aim = [t[0], t[1], t[2] + 2.3];
+        let d = [aim[0] - eye[0], aim[1] - eye[1], aim[2] - eye[2]];
+        let movement = MoveInput {
+            yaw: d[1].atan2(d[0]),
+            pitch: d[2].atan2((d[0] * d[0] + d[1] * d[1]).sqrt()),
+            ..Default::default()
+        };
+        let tools = ToolInput {
+            tool: Tool::Gun,
+            primary: true,
+            ..Default::default()
+        };
+        a.send(&ClientMsg::Input {
+            first_seq: seq,
+            view_tick: a.latest_tick,
+            frames: vec![InputFrame::new(movement, tools)],
+        })
+        .await;
+        seq += 1;
+        // Keep both connections drained and alive.
+        a.pump_for(Duration::from_millis(1)).await;
+        b.pump_for(Duration::from_millis(1)).await;
+        if seq.is_multiple_of(60) {
+            b.send(&ClientMsg::KeepAlive).await;
+        }
+    }
+
+    // The target respawns 5 s later.
+    let died = Instant::now();
+    let spawns_before = b.spawns.iter().filter(|id| **id == b_id).count();
+    while b.spawns.iter().filter(|id| **id == b_id).count() == spawns_before {
+        assert!(died.elapsed() < Duration::from_secs(7), "no respawn");
+        b.send(&ClientMsg::KeepAlive).await;
+        a.send(&ClientMsg::KeepAlive).await;
+        b.pump_for(Duration::from_millis(100)).await;
+        a.pump_for(Duration::from_millis(1)).await;
+    }
+    let waited = died.elapsed();
+    assert!(
+        waited >= Duration::from_millis(4500) && waited <= Duration::from_millis(6000),
+        "respawned after {waited:?}"
     );
 }

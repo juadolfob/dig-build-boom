@@ -44,6 +44,14 @@ pub struct BoxInstance {
     pub colour: [f32; 4],
 }
 
+/// One end of a line segment.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+pub struct LineVertex {
+    pub pos: [f32; 3],
+    pub colour: [f32; 4],
+}
+
 /// What to draw this frame.
 #[derive(Debug, Clone)]
 pub struct Frame {
@@ -54,6 +62,10 @@ pub struct Frame {
     pub fog_rgb: u32,
     pub underwater: bool,
     pub boxes: Vec<BoxInstance>,
+    /// World-space line segments (pairs of vertices).
+    pub lines: Vec<LineVertex>,
+    /// Boxes in camera space (x forward, y left, z up), drawn on top: the held tool.
+    pub view_boxes: Vec<BoxInstance>,
 }
 
 #[derive(Debug)]
@@ -125,6 +137,9 @@ pub struct Renderer {
     opaque_pipeline: wgpu::RenderPipeline,
     water_pipeline: wgpu::RenderPipeline,
     box_pipeline: wgpu::RenderPipeline,
+    line_pipeline: wgpu::RenderPipeline,
+    view_globals: wgpu::Buffer,
+    view_globals_group: wgpu::BindGroup,
     blit_pipeline: wgpu::RenderPipeline,
     blit_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -145,7 +160,9 @@ impl std::fmt::Debug for Renderer {
 
 /// The unit cube centred on x/y and standing on z = 0, with per-face shading.
 fn cube_vertices() -> Vec<BoxVertex> {
-    let faces: [([f32; 3], [f32; 3], [f32; 3], f32); 6] = [
+    // Normal, u axis, v axis, brightness.
+    type Face = ([f32; 3], [f32; 3], [f32; 3], f32);
+    let faces: [Face; 6] = [
         ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], 0.85),
         ([-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0], 0.85),
         ([0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 0.72),
@@ -360,6 +377,52 @@ impl Renderer {
             true,
             Some(wgpu::Face::Back),
         );
+        let line_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("lines"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_line"),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<LineVertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4],
+                })],
+                compilation_options: Default::default(),
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::LineList,
+                ..Default::default()
+            },
+            depth_stencil: Some(depth(false)),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_line"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let view_globals = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("view globals"),
+            size: std::mem::size_of::<Globals>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let view_globals_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("view globals"),
+            layout: &globals_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: view_globals.as_entire_binding(),
+            }],
+        });
 
         let blit_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("blit"),
@@ -435,6 +498,9 @@ impl Renderer {
             opaque_pipeline,
             water_pipeline,
             box_pipeline,
+            line_pipeline,
+            view_globals,
+            view_globals_group,
             blit_pipeline,
             blit_layout,
             sampler,
@@ -696,6 +762,31 @@ impl Renderer {
         };
         self.queue
             .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
+        let view_space = Globals {
+            view_proj: (proj * glam::camera::rh::view::look_to_mat4(Vec3::ZERO, Vec3::X, Vec3::Z))
+                .to_cols_array_2d(),
+            camera: [0.0; 4],
+            fog: [fog_rgb[0], fog_rgb[1], fog_rgb[2], 1.0e6],
+            params: [1.0e6, 0.0, WATER_ALPHA, 0.0],
+        };
+        self.queue
+            .write_buffer(&self.view_globals, 0, bytemuck::bytes_of(&view_space));
+        let lines = (!frame.lines.is_empty()).then(|| {
+            self.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("lines"),
+                    contents: bytemuck::cast_slice(&frame.lines),
+                    usage: wgpu::BufferUsages::VERTEX,
+                })
+        });
+        let view_boxes = (!frame.view_boxes.is_empty()).then(|| {
+            self.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("view boxes"),
+                    contents: bytemuck::cast_slice(&frame.view_boxes),
+                    usage: wgpu::BufferUsages::VERTEX,
+                })
+        });
 
         let boxes = (!frame.boxes.is_empty()).then(|| {
             self.device
@@ -772,6 +863,42 @@ impl Renderer {
                 pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..*n, 0, 0..1);
             }
+        }
+        if let Some(lines) = &lines {
+            pass.set_pipeline(&self.line_pipeline);
+            pass.set_vertex_buffer(0, lines.slice(..));
+            pass.draw(0..frame.lines.len() as u32, 0..1);
+        }
+        drop(pass);
+
+        // The held tool: camera space, fresh depth so it is never inside walls.
+        if let Some(view_boxes) = &view_boxes {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("held tool"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &colour_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_bind_group(0, &self.view_globals_group, &[]);
+            pass.set_pipeline(&self.box_pipeline);
+            pass.set_vertex_buffer(0, self.cube.slice(..));
+            pass.set_vertex_buffer(1, view_boxes.slice(..));
+            pass.draw(0..36, 0..frame.view_boxes.len() as u32);
         }
     }
 }

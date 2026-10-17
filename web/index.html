@@ -29,8 +29,9 @@
       fatal("Your browser supports neither WebGPU nor WebGL2, which WebSpades needs. Please use a current version of Chrome, Edge, Firefox or Safari.");
     } else {
       try {
-        const game = await import("./webspades_client.js");
-        await game.default();
+        // Versioned URLs: a new build never runs with files cached from an old one.
+        const game = await import("./webspades_client.js?v=__BUILD__");
+        await game.default({ module_or_path: "./webspades_client_bg.wasm?v=__BUILD__" });
         game.run_web();
       } catch (e) {
         console.error(e);
