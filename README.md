@@ -1,0 +1,94 @@
+# WebSpades
+
+A voxel FPS inspired by Ace of Spades 0.75 (build, dig, shoot), made as a **Roblox experience**. Blocks are 0.5 m, movement and weapons use AoS values in meters, and the server decides positions and hits. The client predicts your movement and the server compensates for lag.
+
+The behaviour is defined spec-first with [OpenSpec](https://github.com/Fission-AI/OpenSpec):
+- current specs: `openspec/specs/`;
+- open changes: `openspec/changes/`;
+- why things are the way they are: [docs/decisions.md](docs/decisions.md).
+
+## Layout
+
+| Path | What |
+|---|---|
+| `src/shared` | Pure Luau rules shared by server and client: world, map package, movement (with swimming and ledge grab), raycasts, tools, grenades, protocol, mesher, the authoritative match, the client session |
+| `src/common` | Roblox helpers used by both sides (map loading, units) |
+| `src/server` | Server script: remotes, 60 Hz loop, players, settings storage, game configuration |
+| `src/client` | Client scripts: renderer (editable meshes), controls, camera, first-person models, characters, effects, HUD |
+| `maps/` | Map packages (only the generated `testbed` is in git) |
+| `tests/` | Lune tests (run without Roblox) |
+| `crates/tools` | Rust map tools: `.vxl` → `.wsmap`, Roblox map packages, the test map |
+| `crates/{sim,proto,client,server}` | The frozen Rust + WASM prototype (tag `rust-prototype`) |
+
+## Tools
+
+- [Roblox Studio](https://create.roblox.com/) and a Roblox account.
+- Rojo, Lune, StyLua and luau-lsp. Install them with `rokit install` (see `rokit.toml`), or `cargo install rojo lune stylua` plus luau-lsp from its GitHub releases.
+- Rust, for the map tools only.
+
+## Play it in Studio
+
+```bash
+bash scripts/build.sh
+```
+
+1. Open `build/webspades.rbxl` in Roblox Studio.
+2. In **Game Settings → Security**, turn on **Allow Mesh / Image APIs**. The world is drawn with editable meshes; without this setting nothing renders.
+3. Optional: turn on **Enable Studio Access to API Services** so settings save.
+4. Press **Play**. For two players, use **Test → Clients and Servers → 2 Players**.
+
+Live editing: run `rojo serve` and connect with the Rojo Studio plugin.
+
+Default keys (AoS):
+
+| Action | Key |
+|---|---|
+| Move | W A S D |
+| Jump | Space |
+| Crouch | Ctrl |
+| Sprint | Shift |
+| Sneak | V |
+| Grab ledge | C |
+| Tools | 1 spade · 2 blocks · 3 gun · 4 grenades · mouse wheel |
+| Primary | Left click: fire / 1 m spade hit / place / throw |
+| Secondary | Right click: aim / carve 0.5 m |
+| 0.5 m block | Alt (or Shift) while placing |
+| Reload | R |
+| Pick colour | E |
+| Palette | arrow keys |
+| Team / weapon | `,` / `.` |
+| Game menu | F1 or ☰ (god mode, third person, sensitivity, field of view, key bindings) |
+| Third person | F5 |
+| Debug overlay | F3 |
+
+## Checks
+
+```bash
+bash scripts/test.sh
+```
+
+```bash
+bash scripts/check.sh
+```
+
+```bash
+cargo test -p webspades-tools
+```
+
+- `test.sh` runs the Lune tests: shared rules, plus end-to-end matches with simulated clients.
+- `check.sh` checks formatting and types against the Roblox API.
+- The `cargo` command runs the map tool tests.
+
+## Maps
+
+```bash
+cargo run --release -p webspades-tools -- export-roblox path/to/map.vxl maps/mymap
+```
+
+Then set `map = "mymap"` in `src/server/GameConfig.luau`. Only bundle maps you have the rights to; `maps/*` other than `testbed` is ignored by git.
+
+```bash
+cargo run --release -p webspades-tools -- testbed maps/testbed --summary tests/fixtures/testbed-summary.json
+```
+
+That regenerates the CC0 test map with its walls, lake, quay, tower and stairs.
