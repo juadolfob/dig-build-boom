@@ -7,11 +7,11 @@ Defines the sound file format the game ships, the rules sounds must follow to be
 ## ADDED Requirements
 
 ### Requirement: Sound format
-Sounds SHALL be stored as Ogg Vorbis files and SHALL play identically on the browser and native clients, without relying on the browser's own audio decoders.
+Sound sources SHALL be stored in the repository as Ogg Vorbis files, uploaded to Roblox as audio assets, and referenced by the game only through the asset ids recorded in the asset manifest.
 
-#### Scenario: Plays in every supported browser
-- **WHEN** a footstep sound is played in Chrome, Firefox and Safari
-- **THEN** it plays in all three
+#### Scenario: Sound not uploaded yet
+- **WHEN** a sound in the manifest has no Roblox asset id
+- **THEN** the asset build fails and names the sound
 
 ### Requirement: Positional sounds are mono
 Sounds used as positioned 3D sounds SHALL be mono. Music and interface sounds MAY be stereo.

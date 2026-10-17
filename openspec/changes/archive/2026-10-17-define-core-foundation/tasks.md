@@ -43,7 +43,7 @@
 - [x] 5.7 Implement wading and swimming (sink, rise, ×0.5 speed)
 - [x] 5.8 Write tests covering every `player/movement` scenario
 - [x] 5.9 Add the cross-target determinism replay test (record on native, replay on wasm)
-- [ ] 5.10 Compare movement side by side with BetterSpades on the same imported map and record any differences
+- [ ] 5.10 Compare movement side by side with BetterSpades on the same imported map and record any differences — superseded by `pivot-to-roblox` (the Rust client is no longer the product)
 
 ## 6. Protocol (`proto`)
 
@@ -65,16 +65,16 @@
 
 ## 8. Client (`client`)
 
-- [ ] 8.1 Create the window and wgpu surface on native and in the browser (WebGPU → WebGL2 fallback, unsupported-browser message)
-- [ ] 8.2 Render chunks with greedy meshing, rebuild only changed chunks, mesh in a Web Worker on wasm
-- [ ] 8.3 Implement the 128 m view distance, linear fog with the server fog colour, transparent water pass, and underwater tint + 16 m fog
-- [ ] 8.4 Implement the first-person camera, pointer lock and the Escape menu
-- [ ] 8.5 Implement input bindings with AoS defaults, rebinding with conflict warnings, fullscreen + keyboard lock, the runtime crouch default, and the leave confirmation
-- [ ] 8.6 Implement settings (TOML on native, browser storage on web, defaults if storage is blocked) and the BetterSpades `config.ini` import
-- [ ] 8.7 Connect via WebSocket or WebTransport (URL parameters + menu), handshake, one-time reload on an outdated version
-- [ ] 8.8 Implement the map cache (OPFS → IndexedDB fallback; cache dir on native) and `have_map`
-- [ ] 8.9 Implement local prediction, reconciliation with ≤ 100 ms smoothing, and remote player interpolation
-- [ ] 8.10 Implement automatic resolution scaling and an uncapped frame rate
-- [ ] 8.11 Build the browser client as static files and test it from a plain static host
-- [ ] 8.12 Performance check on the reference laptop: 32 players, imported map, ≥ 60 fps 1% low, < 512 MiB
-- [ ] 8.13 Manual check: a native client and a browser client play together on one server with an imported map
+- [x] 8.1 Create the window and wgpu surface on native and in the browser (WebGPU → WebGL2 fallback, unsupported-browser message)
+- [x] 8.2 Render chunks with greedy meshing, rebuild only changed chunks, mesh in a Web Worker on wasm
+- [x] 8.3 Implement the 128 m view distance, linear fog with the server fog colour, transparent water pass, and underwater tint + 16 m fog
+- [x] 8.4 Implement the first-person camera, pointer lock and the Escape menu
+- [x] 8.5 Implement input bindings with AoS defaults, rebinding with conflict warnings, fullscreen + keyboard lock, the runtime crouch default, and the leave confirmation
+- [x] 8.6 Implement settings (TOML on native, browser storage on web, defaults if storage is blocked) and the BetterSpades `config.ini` import
+- [x] 8.7 Connect via WebSocket or WebTransport (URL parameters + menu), handshake, one-time reload on an outdated version
+- [x] 8.8 Implement the map cache (OPFS → IndexedDB fallback; cache dir on native) and `have_map`
+- [x] 8.9 Implement local prediction, reconciliation with ≤ 100 ms smoothing, and remote player interpolation
+- [x] 8.10 Implement automatic resolution scaling and an uncapped frame rate
+- [x] 8.11 Build the browser client as static files and test it from a plain static host
+- [ ] 8.12 Performance check on the reference laptop: 32 players, imported map, ≥ 60 fps 1% low, < 512 MiB — superseded by `pivot-to-roblox` (the Rust client is no longer the product)
+- [ ] 8.13 Manual check: a native client and a browser client play together on one server with an imported map — superseded by `pivot-to-roblox` (the Rust client is no longer the product)

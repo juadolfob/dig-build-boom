@@ -7,7 +7,7 @@ Defines the image format used for interface graphics, icons and other 2D assets,
 ## ADDED Requirements
 
 ### Requirement: Image format
-Images shipped with the game SHALL be PNG files, in 8-bit RGB or RGBA.
+Image sources SHALL be PNG files in 8-bit RGB or RGBA, uploaded to Roblox as image assets and referenced by the game only through the asset ids recorded in the asset manifest.
 
 #### Scenario: Non-PNG image in assets
 - **WHEN** the asset directory contains a `.bmp` image

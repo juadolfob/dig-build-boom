@@ -116,8 +116,10 @@ Checked against BetterSpades' client source (`weapon.c`, `player.c`, `main.c`):
 | Spade block damage | 50 (2 hits) | 50 | ✅ |
 | Build reach | 5 blocks | 5 m | ✅ (in meters) |
 | Stock | 50 blocks, 3 grenades | 100 small blocks | 🔀 by decision D14 |
-| Player damage by zone, spade player damage | not in the client (server-side) | AoS 0.75 reference values | ⚠️ not verified; check against piqueserver |
-| Pellets per shotgun shot | not in the client | 8 | ⚠️ not verified |
+| Player damage by zone (head / torso / arms / legs) | piqueserver `weapon.py`: rifle 100/49/33/33, SMG 75/29/18/18, shotgun 37/27/16/16 per pellet | same | ✅ |
+| SMG time between shots | piqueserver 0.11 s (comment: true value about 0.1 s) | 0.1 s, as BetterSpades | ✅ (client value) |
+| Spade damage to players | piqueserver `melee_damage` default 100 | 80 | 🔀 changed to 100 in `refine-tools-and-add-grenades` |
+| Pellets per shotgun shot | not in piqueserver (client decides) | 8 | ✅ AoS client value |
 
 ## Open Questions
 

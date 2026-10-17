@@ -6,9 +6,9 @@ Players, weapons, tools, sounds and UI all need asset files. AoS uses formats th
 
 ## What Changes
 
-- Voxel models are authored as MagicaVoxel `.vox` (editable in MagicaVoxel, Goxel and Blockbench), with a small TOML sidecar for pivot and scale, and packed into a compact runtime format at build time.
-- Sounds are stored as Ogg Vorbis, decoded in pure Rust on every target.
-- Images are stored as PNG.
+- Voxel models are authored as MagicaVoxel `.vox` (editable in MagicaVoxel, Goxel and Blockbench), with a small TOML sidecar for pivot and scale, and converted at build time into Luau box lists that the Roblox game builds from Parts (updated for `pivot-to-roblox`).
+- Sounds are kept as Ogg Vorbis sources and uploaded to Roblox as audio assets; the game uses the asset ids from the manifest.
+- Images are kept as PNG sources and uploaded to Roblox as image assets.
 - Converters: `kv6 → vox` (+ sidecar), `wav → ogg`, and common image formats → PNG.
 - A build step validates all assets and fails on missing licence information.
 

@@ -2,54 +2,76 @@
 
 Decisions made so far and where each one is specified. Specs in `openspec/specs/` are the source of truth. This file records *why* and gives a map of where to look.
 
-Status: ✅ specified · 📝 in an open change · 🗓️ planned change
+Status: ✅ specified · 📝 in an open change · 🗓️ planned change · ⛔ superseded
+
+## Platform
+
+| # | Topic | Decision | Where |
+|---|---|---|---|
+| P1 | Platform | **Roblox experience** in Luau. Roblox provides hosting, matchmaking, players and monetization. The Rust + WASM prototype is frozen under the git tag `rust-prototype` | 📝 `pivot-to-roblox` |
+| P2 | Scale | 1 stud = 0.5 m = one block (the player is 5.4 studs tall and walks at 16 studs/s, Roblox's defaults). Specs stay in meters | 📝 `pivot-to-roblox` design |
+| P3 | Shared rules | Pure-Luau modules shared by server and client; tested with Lune outside Roblox | 📝 `dev/build` |
+| P4 | Movement and authority | Our own movement simulation, prediction and reconciliation, not Roblox Humanoids or Roblox Server Authority (it can't roll back our voxel world or custom controller state) | 📝 `pivot-to-roblox` design |
+| P5 | World rendering | EditableMesh chunks with baked vertex colours. Needs "Allow Mesh / Image APIs" | 📝 `pivot-to-roblox` design |
+| P6 | World memory | Dense 1 m cells plus half-meter detail only where needed (an AoS map ≈ 64 MiB) | 📝 `world/voxel-grid` |
+| P7 | Tooling | Rojo, Lune, StyLua, luau-lsp; Studio playtests for what can't be automated | 📝 `dev/build` |
 
 ## Gameplay
 
 | # | Topic | Decision | Where |
 |---|---|---|---|
-| D1 | Block size | 0.5 m; all values in meters | 📝 `world/voxel-grid` |
-| D2 | World size | 512 × 512 m footprint (1024 × 1024 blocks); height per map, a multiple of 16 m | 📝 `world/voxel-grid` |
-| D3 | Movement values | Same as AoS 0.75 in meters: walk 8.0, sprint 10.4, sneak/aim 4.0, crouch 2.4 m/s; gravity 32 m/s²; terminal fall 32 m/s; jump ≈ 1.6 m | 📝 `player/movement` |
-| D4 | Step-up | 0.5 m: always automatic, no slowdown. 1.0 m: automatic only when not crouched, halves horizontal speed. No sprint or look-down limits | 📝 `player/movement` |
-| D5 | Crouch-jump | Same as AoS: uncrouching in the air lowers the feet | 📝 `player/movement` |
-| D6 | Fall damage | Same as AoS (formula in `player/movement`, applied by the health rules) | 📝 `player/movement` · 🗓️ `combat` |
-| D7 | Unbreakable floor | Bottom 1 m (2 block layers) | 📝 `world/voxel-grid` |
-| D8 | Water | Real water: a non-solid block you can be submerged in, drawn slightly transparent. Static (doesn't spread); dug holes below water level fill with water. Swim, move slower, blue tint, no drowning | 📝 `world/voxel-grid`, `player/movement`, `world/map-import` |
-| D9 | Water depth | Importer deepens AoS water (default 3 m); new maps set their own water level | 📝 `world/map-import`, `world/map-format` |
-| D10 | Blocks, tools, weapons | Same as AoS 0.75 at first, in meters; rebalance for 0.5 m blocks later | 📝 `combat/weapons`, `tools/*` |
-| D11 | Falling blocks | Server finds cut-off groups and removes them; clients animate the fall. Designed so full physics can come later | 🗓️ `world/structural-collapse` |
-| D12 | Respawn | 5 s timer with weapon choice, 2 s spawn protection that ends when you shoot or swing | 📝 `player/health` |
-| D13 | Building size | One click places a **1 m block** (2×2×2, aligned to the 1 m grid); holding **Shift or Alt** places a single 0.5 m block | 📝 `tools/building` |
-| D14 | Block stock | 100 units of 0.5 m blocks (a 1 m block costs up to 8); +1 per block dug. Tune in play-testing | 📝 `tools/inventory` |
-| D15 | Spade | Left: 2 hits break a 0.5 m block. Right: 1 × 1 × 3 m column once per second. 80 damage to players | 📝 `tools/spade` |
-| D16 | Teams | Blue and Green; join the smaller team; no friendly fire; fallback spawns on the quarter lines, moved to the nearest dry ground | 📝 `game/teams` |
+| D1 | Block size | 0.5 m; all values in meters | ✅ `world/voxel-grid` |
+| D2 | World size | 512 × 512 m footprint (1024 × 1024 blocks); height per map, a multiple of 16 m | ✅ `world/voxel-grid` |
+| D3 | Movement values | Same as AoS 0.75 in meters: walk 8.0, sprint 10.4, sneak/aim 4.0, crouch 2.4 m/s; gravity 32 m/s²; terminal fall 32 m/s; jump ≈ 1.6 m | ✅ `player/movement` |
+| D4 | Step-up | 0.5 m: always automatic, no slowdown. 1.0 m: automatic only when not crouched, halves horizontal speed | ✅ `player/movement` |
+| D5 | Crouch-jump | Same as AoS: uncrouching in the air lowers the feet | ✅ `player/movement` |
+| D6 | Fall damage | Same as AoS | ✅ `player/movement`, `player/health` |
+| D7 | Unbreakable floor | Bottom 1 m (2 block layers) | ✅ `world/voxel-grid` |
+| D8 | Water | Real water: a non-solid block you can be submerged in, drawn slightly transparent. Static; dug holes below water level fill with water. No drowning | ✅ `world/voxel-grid`, `player/movement` |
+| D9 | Water depth | Importer deepens AoS water (default 3 m) | ✅ `world/map-import` |
+| D10 | Blocks, tools, weapons | Same as AoS 0.75 at first, in meters; damage tables checked against piqueserver | ✅ `combat/weapons`, `tools/*` |
+| D11 | Falling blocks | Server finds cut-off groups and removes them; clients animate the fall | 🗓️ `world/structural-collapse` |
+| D12 | Respawn | 5 s timer with weapon choice, 2 s spawn protection that ends when you shoot or swing | ✅ `player/health` |
+| D13 | Building size | One click places a **1 m block** (2×2×2, aligned to the 1 m grid); holding **Shift or Alt** places a single 0.5 m block | ✅ `tools/building` |
+| D14 | Block stock | **64 blocks of 1 m** (512 half-meter units). A 1 m block costs one block, a 0.5 m block one eighth. HUD counts 1 m blocks (+n leftover units). Was: 100 small units | 📝 `refine-tools-and-add-grenades` |
+| D15 | Spade | **Left: 1 m block in two 0.2 s hits. Right: one 0.5 m block per 0.2 s hit.** 100 damage to players (piqueserver). Column dig removed (too strong). Was: 2 hits per 0.5 m block, 3 m column dig, 80 damage | 📝 `refine-tools-and-add-grenades` |
+| D16 | Teams | Blue and Green; join the smaller team; no friendly fire; fallback spawns on the quarter lines, moved to the nearest dry ground | ✅ `game/teams` |
+| D17 | Grenades | AoS rules: 3 per life (key 4), 3 s fuse with cooking, 32 m/s throw, bounce × 0.36, 4096/d² damage (max 100, 16 m, line of sight), 3 × 3 × 3 m crater, no refund | 📝 `combat/grenades` |
+| D18 | God mode | Debug aid in the game menu: no damage, endless ammo/blocks/grenades. Only in Studio or for developer accounts | 📝 `game/god-mode` |
+| D19 | Floating | Deep water floats you with the eye 0.5 m above the surface; crouch dives | 📝 `add-swimming-and-ledge-grab` |
+| D20 | Climbing | Jump into a bank ≤ 1 m above the water to climb out. Higher walls: jump pushes you up the wall, then C grabs the ledge. Ledge grab (C) in the air or water, reach 1 m above the feet to 0.3 m above the head; jump climbs up in 0.5 s, crouch or C lets go. Tune if walls become pointless | 📝 `add-swimming-and-ledge-grab` |
+| D21 | Previews | Ghost block (translucent, red when refused) for building; 1 m outline + 0.5 m highlight for the spade | 📝 `tools/building`, `tools/spade` |
 
 ## Networking and hosting
 
 | # | Topic | Decision | Where |
 |---|---|---|---|
-| N1 | Position | Server decides; client predicts and corrects | 📝 `net/sync` |
-| N2 | Hits | Server decides, rewinding targets up to 250 ms | 📝 `combat/hit-detection` |
-| N3 | Transport | WebSocket (`wss://` with a normal certificate) + WebTransport with a self-signed certificate fingerprint for servers without a domain; `ws://` for local play | 📝 `net/protocol` |
-| N4 | Max players | Configurable, default 32, network budget planned for 64 | 📝 `net/sync` |
-| N5 | Version mismatch | Server rejects; browser client reloads to get the matching version | 📝 `net/protocol` |
-| N6 | Map download | Streamed in chunks; client caches maps by content hash | 📝 `net/sync`, `world/map-format` |
-| N7 | Server list | In-game server browser backed by our own list service | 🗓️ `net/server-list` |
-| N8 | Server mods | Built-in features now, plugin interface designed with WASM plugins as the target | 🗓️ `server/plugins` |
-| N9 | Identity | Guest names now; optional accounts later | 🗓️ `accounts` |
-| N10 | Moderation | Admin password, kick, ban, vote-kick, map rotation, report button | 🗓️ `server/admin` |
+| N1 | Position | Server decides; client predicts and corrects | ✅ `net/sync` |
+| N2 | Hits | Server decides, rewinding targets up to 250 ms | ✅ `combat/hit-detection` |
+| N3 | Transport | ⛔ WebSocket + WebTransport → **Roblox remote events** with binary buffers; inputs sent redundantly over unreliable events | 📝 `net/protocol` |
+| N4 | Max players | Roblox server size, default 32, at most 64; ≤ 50 KB/s per client | 📝 `net/sync` |
+| N5 | Version mismatch | ⛔ → Roblox runs matching versions; publishing doesn't kick running matches | 📝 `net/protocol` |
+| N6 | Map download | ⛔ cache by hash → **map package inside the place** + block-change log on join | 📝 `net/sync`, `world/map-format` |
+| N7 | Server list | ⛔ → Roblox discovery and matchmaking | 📝 `server/hosting` |
+| N8 | Server mods | Server settings in one configuration module; plugins not planned on Roblox | 📝 `server/hosting` |
+| N9 | Identity | Roblox accounts and display names | 📝 `net/protocol` |
+| N10 | Moderation | Roblox's own reporting and chat filtering; admin tools later | 🗓️ |
+| N11 | Fog of war | Enemies beyond 136 m are not sent to a client; teammates always | 📝 `net/sync` |
 
 ## Client
 
 | # | Topic | Decision | Where |
 |---|---|---|---|
-| C1 | View distance and fog | 128 m with AoS-style fog; server chooses the fog colour | 📝 `client/rendering` |
-| C2 | Crouch key | Ctrl when Keyboard Lock is active (fullscreen, Chromium); otherwise default C. "Leave site?" prompt always on in a match. All keys rebindable | 📝 `client/input` |
-| C3 | Input devices | Keyboard + mouse; gamepad later | 📝 `client/input` |
-| C4 | Performance | 60 fps at 1080p on integrated graphics with < 512 MB memory; uncapped frame rate on fast hardware; automatic resolution scaling | 📝 `client/platform` |
-| C5 | Audio | One Rust audio library for browser + native (`kira`); our own CC0 sounds | 🗓️ `client/audio` |
-| C6 | Settings | TOML file on native, browser storage on web; same keys | 📝 `client/input` |
+| C1 | View distance and fog | 128 m; BetterSpades' EXP2 fog curve (approximated by linear fog 0–110 m), sky in the fog colour | 📝 `client/rendering` |
+| C2 | Crouch key | ⛔ Ctrl/C browser workaround → **Ctrl everywhere** (no browser shortcuts on Roblox) | 📝 `client/input` |
+| C3 | Input devices | Keyboard + mouse; phone/tablet/console later | 📝 `client/platform` |
+| C4 | Performance | 60 fps on a mid-range laptop, 32 players, < 512 MiB of game data | 📝 `client/platform` |
+| C5 | Audio | Roblox sounds from our own CC0/licensed sources (Ogg uploaded as assets) | 🗓️ `assets/audio` |
+| C6 | Settings | Saved per Roblox account; same names as before | 📝 `client/input` |
+| C7 | Look | BetterSpades: face shading, corner AO, sun shadow, flat lighting, FOV 70° (43° aiming) | 📝 `match-betterspades-look` |
+| C8 | Models | Our own blocky models with AoS proportions; BetterSpades view-model placement and animations; no `.kv6` files | 📝 `client/viewmodel`, `client/player-models` |
+| C9 | Third person | Game menu option + F5, for seeing your own animations | 📝 `client/camera` |
+| C10 | Game menu | F1 or ☰ button; Escape stays Roblox's menu | 📝 `client/hud` |
 
 ## File formats
 
@@ -57,12 +79,12 @@ Rule: use the best modern format, and write a converter for each legacy AoS form
 
 | # | Content | AoS / BetterSpades format | WebSpades format | Converter |
 |---|---|---|---|---|
-| F1 | Maps | `.vxl` (run-length columns, colour only on surfaces) + piqueserver `.txt` (Python) | `.wsmap`: chunked, zstd, metadata block, BLAKE3 content hash | `vxl → wsmap` (+ name/author from `.txt`) — 📝 `world/map-import` |
-| F2 | Voxel models | `.kv6` | MagicaVoxel `.vox` + TOML sidecar (pivot, scale) as the editable source (MagicaVoxel, Goxel, Blockbench), packed into `.wsmodel` at build time | `kv6 → vox + toml` — 📝 `assets/models` |
-| F3 | Sound | `.wav` | Ogg Vorbis (`.ogg`), decoded in pure Rust on every target; positional sounds mono | `wav → ogg` — 📝 `assets/audio` |
-| F4 | Images | `.png` / `.bmp` | PNG (GPU texture format such as KTX2 only if a texture-heavy feature appears) | `bmp/tga/jpeg → png` — 📝 `assets/images` |
-| F7 | Licences | Unclear (original AoS assets) | Every shipped asset listed in `assets/LICENSES.toml`; build fails without an allowed licence | — 📝 `assets/licensing` |
-| F5 | Config | `config.ini` | TOML | `ini → toml` for BetterSpades settings — 📝 `client/input` |
-| F6 | Network messages | Packed C structs | postcard (serde), versioned | — (no compatibility) |
+| F1 | Maps | `.vxl` + piqueserver `.txt` | `.wsmap` (exchange) → **Roblox map package** (zstd + Base64 regions) in the place | `vxl → wsmap`, `wsmap/vxl → package` — `world/map-import`, `world/map-format` |
+| F2 | Voxel models | `.kv6` | MagicaVoxel `.vox` + TOML sidecar → Luau box lists built as Parts | `kv6 → vox + toml` — 🗓️ `assets/models` |
+| F3 | Sound | `.wav` | Ogg Vorbis sources, uploaded as Roblox audio | `wav → ogg` — 🗓️ `assets/audio` |
+| F4 | Images | `.png` / `.bmp` | PNG sources, uploaded as Roblox images | `bmp/tga/jpeg → png` — 🗓️ `assets/images` |
+| F5 | Config | `config.ini` | ⛔ TOML → settings saved per Roblox account | — |
+| F6 | Network messages | Packed C structs | Binary buffers with a type byte, shared encoder | — |
+| F7 | Licences | Unclear | Every shipped asset in `assets/LICENSES.toml` | — 🗓️ `assets/licensing` |
 
 Licensing: the converters let people bring maps and assets **they have the rights to**. Original AoS assets (models, sounds) are not shipped.

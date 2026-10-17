@@ -2,6 +2,8 @@
 
 ## Context
 
+> Updated for `pivot-to-roblox`: the runtime is now Roblox. Models become Luau box lists built into Parts (no `.wsmodel`). Sounds and images are uploaded as Roblox assets and referenced by asset id; Roblox plays and decodes them, so the Rust decoders below are no longer needed. The source formats, converters and licence checks are unchanged.
+
 AoS uses `.kv6` voxel models (Ken Silverman's format, with built-in pivot and normals), `.wav` sounds, and `.png`/`.bmp` images. BetterSpades downloads the original assets, whose copyright is unclear. WebSpades must ship only assets it has the rights to, and should use formats that today's tools can edit.
 
 ## Goals / Non-Goals

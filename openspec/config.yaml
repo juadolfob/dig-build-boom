@@ -2,15 +2,18 @@ schema: spec-driven
 
 context: |
   WebSpades is a new voxel FPS inspired by Ace of Spades 0.75 (build, dig, shoot),
-  written from scratch in Rust. It is NOT a port and NOT protocol-compatible with
-  existing AoS clients/servers (OpenSpades, BetterSpades, piqueserver).
-  Existing clients are behavioural references only; do not translate GPL code.
-  - Block edge length is 0.5 m (AoS uses 1 m). All physics/gameplay values are
-    specified in meters, never in block counts.
-  - Primary target: browser via WASM (WebGL2/WebGPU). Native desktop build must also work.
-  - Server is authoritative and written in Rust; client and server share one simulation crate.
-  - Transport is browser-compatible only (WebSocket now, WebTransport later). No raw UDP/ENet.
-  - Cargo workspace layout: crates/{sim,proto,client,server,tools}.
+  built as a Roblox experience in Luau. It started as a Rust + WASM prototype
+  (frozen under the git tag `rust-prototype`, see change `pivot-to-roblox`).
+  It is NOT a port of any AoS client and NOT compatible with AoS servers.
+  Existing clients are behavioural references only; do not translate GPL code
+  and do not ship original AoS assets (.kv6 models, sounds).
+  - Block edge length is 0.5 m (AoS uses 1 m). Gameplay values are specified in
+    meters, never in block counts. In Roblox, 1 stud = 0.5 m = one block.
+  - Roblox hosts the servers. The server is authoritative; client and server share
+    pure-Luau simulation modules (src/shared) that also run under Lune for tests.
+  - Repository layout: Rojo project (src/shared, src/server, src/client), Lune tests
+    (tests/), Rust map tools (crates/tools). crates/{sim,proto,client,server} are the
+    frozen prototype and are only kept as a reference until the Roblox game reaches parity.
 
 rules:
   specs:
@@ -18,5 +21,7 @@ rules:
     - Every requirement needs at least one testable scenario
   design:
     - Call out where behaviour deliberately differs from AoS 0.75 and why
+    - Name the Roblox APIs and platform limits a decision depends on
   tasks:
     - Keep tasks small enough to finish and verify in under 2 hours
+    - Say for each task whether it is verified by Lune tests, static checks, or a Studio playtest

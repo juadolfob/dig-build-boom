@@ -25,11 +25,15 @@ Each model SHALL have a TOML sidecar with the same name giving its pivot point (
 - **THEN** the asset build fails and names the model
 
 ### Requirement: Runtime packing
-The asset build SHALL pack every model into the game's runtime model format, and the game SHALL load only packed models. A packed model SHALL show exactly the same voxels and colours as its source.
+The asset build SHALL convert every model into a Luau module listing boxes (merged runs of same-coloured voxels, with sizes, offsets and colours, and which colours follow the team colour). The game SHALL build its models only from these modules. A built model SHALL show exactly the same voxels and colours as its source.
 
 #### Scenario: Packed model matches source
-- **WHEN** a model is packed and loaded in the game
+- **WHEN** a model is converted and built in the game
 - **THEN** every voxel position and colour matches the `.vox` source
+
+#### Scenario: Few parts
+- **WHEN** a solid 10 × 10 × 10 single-colour model is converted
+- **THEN** it becomes a single box
 
 ### Requirement: KV6 converter
 The tools SHALL convert an AoS `.kv6` model into a `.vox` file plus sidecar, keeping every voxel, its colour and the model's pivot.

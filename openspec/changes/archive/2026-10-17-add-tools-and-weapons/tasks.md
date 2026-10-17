@@ -39,6 +39,6 @@
 ## 5. Docs and checks
 
 - [x] 5.1 Record the building decisions in `docs/decisions.md` and new follow-ups in `docs/improvements/`
-- [ ] 5.2 Check weapon, spade and block values against BetterSpades and piqueserver; record any differences in design.md
+- [x] 5.2 Check weapon, spade and block values against BetterSpades and piqueserver; record any differences in design.md (damage tables match piqueserver; spade player damage is 100 there — changed in `refine-tools-and-add-grenades`)
 - [x] 5.3 End-to-end test: two headless clients on opposite teams, one shoots the other to death, the victim respawns after 5 s
-- [ ] 5.4 Manual play test in the browser: build, dig, shoot each gun, die, respawn, switch teams
+- [ ] 5.4 Manual play test in the browser: build, dig, shoot each gun, die, respawn, switch teams — superseded by `pivot-to-roblox` (play test moves to Roblox Studio)
