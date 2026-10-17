@@ -112,12 +112,12 @@ impl TestClient {
                 self.world.as_mut().unwrap().set_cell_raw(pos, cell.into());
             }
             ServerMsg::EndOfStream => self.end_of_stream = true,
-            ServerMsg::Spawned { id, pos } if Some(id) == self.id => {
+            ServerMsg::Spawned { id, pos, .. } if Some(id) == self.id => {
                 self.spawned = true;
                 self.last_pos = Some(pos);
             }
             ServerMsg::Players { players, .. } if !players.is_empty() => self.others_updates += 1,
-            ServerMsg::OwnState { ack, state } => {
+            ServerMsg::OwnState { ack, state, .. } => {
                 self.last_ack = Some(ack);
                 self.last_pos = Some(state.pos);
             }
@@ -198,6 +198,7 @@ async fn players_see_each_other_and_move() {
         let first = seq.saturating_sub(2);
         a.send(&ClientMsg::Input {
             first_seq: first,
+            view_tick: 0,
             frames: vec![fwd; (seq - first + 1) as usize],
         })
         .await;

@@ -72,14 +72,16 @@ The client adds the recoil kick to its own pitch and yaw. The server reads those
 ### New and changed messages (protocol version 2)
 **Server → client**
 - `PlayerJoined` gains `team`.
-- New: `TeamChanged`, `Killed`, `Damaged { amount, health, source_dir }` (to the victim only), `Inventory { tool, magazine, reserve, blocks, colour }` (to the owner whenever it changes), `Shot { shooter, origin, directions }` (to everyone else), `BlockDamage`, `HeldTool { id, tool, colour }`.
+- `OwnState` gains the full `ToolState` (tool, weapon, magazine, reserve, blocks, colour, timers) and health, every tick.
+- New: `TeamChanged`, `Killed`, `Damaged { amount, health, from }` (to the victim only), `Shot { shooter, origin, directions }` (to everyone else), `BlockDamage`, `HeldTool { id, tool, colour }`.
 - `RemotePlayer` gains `tool`.
 
 **Client → server**
 - `ChooseTeam`, `ChooseWeapon`, `SetColour`, `PickColour`.
 
 ### Client prediction of tools
-- The client runs the same `sim::tools` state machine locally for its own player, so ammo, cooldowns and reloads update instantly. Each `Inventory` message overwrites the local copy, like `OwnState` does for movement.
+- The client runs the same `sim::tools` state machine locally for its own player, so ammo, cooldowns and reloads update instantly.
+- `OwnState` carries the server's `ToolState` for the acknowledged input. The client resets to it and replays unacknowledged inputs, exactly like movement. Timers count input sequence numbers, so the replay is exact. (This replaces the separate `Inventory` message planned at first: less code, and exact agreement.)
 - Building and digging aren't predicted: the world change arrives within one round trip. That's AoS behaviour too, and it avoids undoing wrong guesses.
 
 ### Rendering additions

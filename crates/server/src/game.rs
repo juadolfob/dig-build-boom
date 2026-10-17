@@ -1,4 +1,5 @@
-//! The authoritative game: connections, handshake, world streaming, movement and broadcasting.
+//! The authoritative game: connections, handshake, world streaming, teams, movement, tools,
+//! combat and broadcasting.
 //!
 //! Network-free and synchronous: transports feed it [`Frame`]s and drain [`Outgoing`] messages,
 //! and a 60 Hz loop calls [`Game::tick`]. That keeps it testable and deterministic.
@@ -7,18 +8,32 @@ use std::collections::{BTreeMap, VecDeque};
 
 use tokio::sync::mpsc::UnboundedSender;
 use webspades_proto::{
-    self as proto, BodyState, ClientMsg, InputFrame, PROTOCOL_VERSION, PlayerId, Reject,
+    self as proto, BodyState, ClientMsg, InputFrame, KillCause, PROTOCOL_VERSION, PlayerId, Reject,
     RemotePlayer, ServerMsg,
 };
 use webspades_sim::coords::{BLOCK_SIZE, CHUNK_SIZE, ChunkPos};
-use webspades_sim::map::{ChunkBody, MapFile, encode_chunk};
+use webspades_sim::map::{ChunkBody, MapFile, MapMetadata, encode_chunk};
 use webspades_sim::movement::{self, MoveInput, MovementParams, PlayerBody};
+use webspades_sim::tools::{ToolState, Weapon, rules};
 use webspades_sim::{BlockPos, EditError, Rgb, World};
+
+use crate::combat;
 
 pub type ConnId = u64;
 
 /// Ticks per second.
 pub const TICK_RATE: u32 = 60;
+
+/// Team colours: Blue, Green.
+pub const TEAM_COLOURS: [u32; 2] = [0x2F5FE0, 0x3FB04F];
+
+/// Default colour for new players' blocks: a neutral grey.
+pub const DEFAULT_BLOCK_COLOUR: u32 = 0x7F7F7F;
+
+/// Ticks of position history kept for lag compensation (16 = a little over 250 ms).
+pub const HISTORY_TICKS: usize = 16;
+/// Furthest back a shot may be checked (15 ticks = 250 ms).
+pub const MAX_REWIND: u32 = 15;
 
 /// A frame received from a transport.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,7 +96,7 @@ impl Default for GameConfig {
 }
 
 #[derive(Debug)]
-struct Conn {
+pub(crate) struct Conn {
     out: UnboundedSender<Outgoing>,
     last_heard: u32,
     last_sent: u32,
@@ -89,67 +104,130 @@ struct Conn {
 }
 
 #[derive(Debug)]
-struct Stream {
-    /// Index into the game's chunk order.
+pub(crate) struct Stream {
+    /// Index into the team's chunk order.
     cursor: usize,
     /// Whether to send original chunks (false when the client has the map cached).
     send_originals: bool,
+    team: usize,
+}
+
+/// Waiting for the map, alive with health, or waiting to respawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Life {
+    /// Joined but not spawned yet (map still streaming).
+    Waiting,
+    Alive {
+        health: u8,
+        protected_until: u32,
+    },
+    Dead {
+        respawn_at: u32,
+    },
+}
+
+/// One past position, for lag compensation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Past {
+    pub tick: u32,
+    pub pos: [f32; 3],
+    pub crouched: bool,
+    pub yaw: f32,
 }
 
 #[derive(Debug)]
-struct Player {
-    conn: ConnId,
-    name: String,
-    body: PlayerBody,
-    input: MoveInput,
-    queue: VecDeque<(u32, InputFrame)>,
-    next_seq: Option<u32>,
-    ack: Option<u32>,
+pub(crate) struct Player {
+    pub conn: ConnId,
+    pub name: String,
+    pub team: u8,
+    pub body: PlayerBody,
+    pub input: MoveInput,
+    /// Queued inputs: sequence number, frame, and the server tick the client was showing.
+    pub queue: VecDeque<(u32, InputFrame, u32)>,
+    pub next_seq: Option<u32>,
+    pub ack: Option<u32>,
     /// Input budget: one input per tick plus a small burst, so clients can't speed up time.
-    tokens: f32,
-    stream: Option<Stream>,
-    spawned: bool,
+    pub tokens: f32,
+    pub stream: Option<Stream>,
+    pub life: Life,
+    pub tools: ToolState,
+    pub next_weapon: Weapon,
+    pub history: VecDeque<Past>,
+    /// Last tool and colour announced to others.
+    pub shown: (u8, u32),
+}
+
+impl Player {
+    pub fn alive(&self) -> bool {
+        matches!(self.life, Life::Alive { .. })
+    }
+
+    pub fn health(&self) -> u8 {
+        match self.life {
+            Life::Alive { health, .. } => health,
+            _ => 0,
+        }
+    }
+
+    /// Where this player stood at `tick` (the newest entry at or before it, else the oldest).
+    pub fn at(&self, tick: u32) -> Past {
+        self.history
+            .iter()
+            .rev()
+            .find(|p| p.tick <= tick)
+            .or(self.history.front())
+            .copied()
+            .unwrap_or(Past {
+                tick,
+                pos: self.body.pos,
+                crouched: self.body.crouched,
+                yaw: self.input.yaw,
+            })
+    }
 }
 
 /// Burst of inputs a client may send ahead.
-const INPUT_BURST: f32 = 6.0;
+pub(crate) const INPUT_BURST: f32 = 6.0;
 /// Most inputs simulated for one player in one tick.
 const MAX_INPUTS_PER_TICK: usize = 3;
 
+/// Where a team spawns and in which order its players receive the map.
 #[derive(Debug)]
-pub struct Game {
-    config: GameConfig,
-    params: MovementParams,
-    world: World,
-    map: MapFile,
-    original: BTreeMap<ChunkPos, ChunkBody>,
-    /// Every chunk, nearest to the spawn first, with the count of those within the spawn radius.
+struct TeamSpawn {
+    points: Vec<[f32; 3]>,
     order: Vec<ChunkPos>,
     near_count: usize,
-    spawn: [f32; 3],
+}
+
+#[derive(Debug)]
+pub struct Game {
+    pub(crate) config: GameConfig,
+    pub(crate) params: MovementParams,
+    pub(crate) world: World,
+    map: MapFile,
+    original: BTreeMap<ChunkPos, ChunkBody>,
+    teams: [TeamSpawn; 2],
+    next_spawn: [usize; 2],
     fog: u32,
-    conns: BTreeMap<ConnId, Conn>,
-    players: BTreeMap<PlayerId, Player>,
-    tick: u32,
+    pub(crate) conns: BTreeMap<ConnId, Conn>,
+    pub(crate) players: BTreeMap<PlayerId, Player>,
+    pub(crate) tick: u32,
+    /// Damaged blocks: damage and the tick of the last hit.
+    pub(crate) block_damage: BTreeMap<BlockPos, (u8, u32)>,
 }
 
 impl Game {
     pub fn new(map: MapFile, config: GameConfig) -> Result<Self, webspades_sim::map::MapError> {
         let (world, metadata, _) = map.clone().into_world()?;
-        let spawn = choose_spawn(&world, &metadata);
-        let mut order: Vec<ChunkPos> = world.chunks().map(|(p, _)| p).collect();
-        let dist2 = |c: &ChunkPos| {
-            let m = c.center();
-            let d = [m[0] - spawn[0], m[1] - spawn[1], m[2] - spawn[2]];
-            d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
-        };
-        order.sort_by(|a, b| dist2(a).total_cmp(&dist2(b)).then(a.cmp(b)));
-        // A chunk is "near" if any part of it may be within the radius.
-        let reach = config.spawn_radius + CHUNK_SIZE as f32 * BLOCK_SIZE * 0.866;
-        let near_count = order
-            .iter()
-            .take_while(|c| dist2(c) <= reach * reach)
-            .count();
+        let teams = [0u8, 1].map(|t| {
+            let points = team_spawn_points(&world, &metadata, t);
+            let (order, near_count) = streaming_order(&world, points[0], config.spawn_radius);
+            TeamSpawn {
+                points,
+                order,
+                near_count,
+            }
+        });
         Ok(Self {
             fog: metadata.fog_colour,
             original: map.chunks.iter().cloned().collect(),
@@ -157,12 +235,12 @@ impl Game {
             config,
             params: MovementParams::AOS,
             world,
-            order,
-            near_count,
-            spawn,
+            teams,
+            next_spawn: [0, 0],
             conns: BTreeMap::new(),
             players: BTreeMap::new(),
             tick: 0,
+            block_damage: BTreeMap::new(),
         })
     }
 
@@ -170,8 +248,9 @@ impl Game {
         &self.world
     }
 
-    pub fn spawn_point(&self) -> [f32; 3] {
-        self.spawn
+    /// The first spawn point of a team.
+    pub fn spawn_point(&self, team: u8) -> [f32; 3] {
+        self.teams[team as usize & 1].points[0]
     }
 
     pub fn player_count(&self) -> usize {
@@ -200,7 +279,7 @@ impl Game {
         }
     }
 
-    fn send(&mut self, id: ConnId, msg: &ServerMsg) -> usize {
+    pub(crate) fn send(&mut self, id: ConnId, msg: &ServerMsg) -> usize {
         let frame = proto::encode(msg);
         let len = frame.len();
         if let Some(conn) = self.conns.get_mut(&id) {
@@ -211,12 +290,18 @@ impl Game {
     }
 
     /// Send to every connection that has joined (including those still streaming).
-    fn broadcast(&mut self, msg: &ServerMsg) {
+    pub(crate) fn broadcast(&mut self, msg: &ServerMsg) {
+        self.broadcast_except(msg, None);
+    }
+
+    pub(crate) fn broadcast_except(&mut self, msg: &ServerMsg, except: Option<ConnId>) {
         let frame = proto::encode(msg);
         let tick = self.tick;
-        for conn in self.conns.values_mut().filter(|c| c.player.is_some()) {
-            conn.last_sent = tick;
-            let _ = conn.out.send(Outgoing::Frame(frame.clone()));
+        for (id, conn) in self.conns.iter_mut() {
+            if conn.player.is_some() && Some(*id) != except {
+                conn.last_sent = tick;
+                let _ = conn.out.send(Outgoing::Frame(frame.clone()));
+            }
         }
     }
 
@@ -246,41 +331,64 @@ impl Game {
             Ok(m) => m,
             Err(e) => return self.close(id, CloseReason::ProtocolError(e.to_string())),
         };
-        match (joined, msg) {
-            (None, ClientMsg::Hello { protocol, name }) => self.hello(id, protocol, &name),
-            (None, _) => self.close(
-                id,
-                CloseReason::ProtocolError("expected hello first".into()),
-            ),
-            (Some(_), ClientMsg::Hello { .. }) => {
+        let Some(pid) = joined else {
+            return match msg {
+                ClientMsg::Hello { protocol, name } => self.hello(id, protocol, &name),
+                _ => self.close(
+                    id,
+                    CloseReason::ProtocolError("expected hello first".into()),
+                ),
+            };
+        };
+        match msg {
+            ClientMsg::Hello { .. } => {
                 self.close(id, CloseReason::ProtocolError("hello sent twice".into()))
             }
-            (Some(pid), ClientMsg::MapStatus { cached }) => {
+            ClientMsg::MapStatus { cached } => {
                 let hash = self.map.header.content_hash;
                 if let Some(p) = self.players.get_mut(&pid)
                     && p.stream.is_none()
-                    && !p.spawned
+                    && p.life == Life::Waiting
                 {
                     p.stream = Some(Stream {
                         cursor: 0,
                         send_originals: cached != Some(hash),
+                        team: p.team as usize,
                     });
                 }
             }
-            (Some(pid), ClientMsg::Input { first_seq, frames }) => {
-                if let Some(p) = self.players.get_mut(&pid).filter(|p| p.spawned) {
+            ClientMsg::Input {
+                first_seq,
+                view_tick,
+                frames,
+            } => {
+                if let Some(p) = self.players.get_mut(&pid)
+                    && p.life != Life::Waiting
+                {
                     let next = *p.next_seq.get_or_insert(first_seq);
                     for (i, frame) in frames.into_iter().enumerate() {
                         let seq = first_seq.wrapping_add(i as u32);
                         let expected = p.next_seq.unwrap_or(next);
                         if seq == expected && p.queue.len() < 64 {
-                            p.queue.push_back((seq, frame));
+                            p.queue.push_back((seq, frame, view_tick));
                             p.next_seq = Some(seq.wrapping_add(1));
                         }
                     }
                 }
             }
-            (Some(_), ClientMsg::KeepAlive) => {}
+            ClientMsg::KeepAlive => {}
+            ClientMsg::ChooseTeam { team } => self.choose_team(pid, team.min(1)),
+            ClientMsg::ChooseWeapon { weapon } => {
+                if let Some(p) = self.players.get_mut(&pid) {
+                    p.next_weapon = Weapon::from_u8(weapon);
+                }
+            }
+            ClientMsg::SetColour { rgb } => {
+                if let Some(p) = self.players.get_mut(&pid) {
+                    p.tools.colour = rgb & 0xFF_FFFF;
+                }
+            }
+            ClientMsg::PickColour => combat::pick_colour(self, pid),
         }
     }
 
@@ -309,6 +417,8 @@ impl Game {
         let pid = (0..=PlayerId::MAX)
             .find(|i| !self.players.contains_key(i))
             .expect("max_players is below 256");
+        let counts = self.team_counts();
+        let team = if counts[1] < counts[0] { 1 } else { 0 };
 
         self.send(
             id,
@@ -320,50 +430,93 @@ impl Game {
         if self.fog != self.map.header.metadata.fog_colour {
             self.send(id, &ServerMsg::FogColour { rgb: self.fog });
         }
-        let existing: Vec<(PlayerId, String, Option<[f32; 3]>)> = self
+        let existing: Vec<ServerMsg> = self
             .players
             .iter()
-            .map(|(i, p)| (*i, p.name.clone(), p.spawned.then_some(p.body.pos)))
+            .flat_map(|(i, p)| {
+                let mut msgs = vec![ServerMsg::PlayerJoined {
+                    id: *i,
+                    name: p.name.clone(),
+                    team: p.team,
+                }];
+                if p.alive() {
+                    msgs.push(ServerMsg::Spawned {
+                        id: *i,
+                        pos: p.body.pos,
+                        team: p.team,
+                        weapon: p.tools.weapon.to_u8(),
+                    });
+                    msgs.push(ServerMsg::HeldTool {
+                        id: *i,
+                        tool: p.tools.tool.to_u8(),
+                        colour: p.tools.colour,
+                    });
+                }
+                msgs
+            })
             .collect();
-        for (other, other_name, spawned) in existing {
-            self.send(
-                id,
-                &ServerMsg::PlayerJoined {
-                    id: other,
-                    name: other_name,
-                },
-            );
-            if let Some(pos) = spawned {
-                self.send(id, &ServerMsg::Spawned { id: other, pos });
-            }
+        for msg in existing {
+            self.send(id, &msg);
         }
         self.broadcast(&ServerMsg::PlayerJoined {
             id: pid,
             name: name.clone(),
+            team,
         });
         self.conns.get_mut(&id).expect("connected").player = Some(pid);
+        let tools = ToolState::new(Weapon::Rifle, DEFAULT_BLOCK_COLOUR);
         self.players.insert(
             pid,
             Player {
                 conn: id,
                 name,
-                body: PlayerBody::new(self.spawn),
+                team,
+                body: PlayerBody::new(self.spawn_point(team)),
                 input: MoveInput::default(),
                 queue: VecDeque::new(),
                 next_seq: None,
                 ack: None,
                 tokens: 0.0,
                 stream: None,
-                spawned: false,
+                life: Life::Waiting,
+                shown: (tools.tool.to_u8(), tools.colour),
+                tools,
+                next_weapon: Weapon::Rifle,
+                history: VecDeque::with_capacity(HISTORY_TICKS),
             },
         );
+    }
+
+    pub(crate) fn team_counts(&self) -> [usize; 2] {
+        let mut counts = [0, 0];
+        for p in self.players.values() {
+            counts[p.team as usize & 1] += 1;
+        }
+        counts
+    }
+
+    fn choose_team(&mut self, pid: PlayerId, team: u8) {
+        let Some(p) = self.players.get_mut(&pid) else {
+            return;
+        };
+        if p.team == team {
+            return;
+        }
+        p.team = team;
+        let was_alive = p.alive();
+        self.broadcast(&ServerMsg::TeamChanged { id: pid, team });
+        if was_alive {
+            self.kill(pid, None, KillCause::TeamChange);
+        }
     }
 
     /// Advance the game by one tick.
     pub fn tick(&mut self) {
         self.tick = self.tick.wrapping_add(1);
         self.stream_chunks();
+        self.respawn_due();
         self.simulate();
+        self.record_history();
         self.send_states();
         self.housekeeping();
     }
@@ -374,11 +527,12 @@ impl Game {
             let Some(stream) = self.players.get(&pid).and_then(|p| p.stream.as_ref()) else {
                 continue;
             };
-            let (mut cursor, originals) = (stream.cursor, stream.send_originals);
+            let (mut cursor, originals, team) = (stream.cursor, stream.send_originals, stream.team);
             let conn = self.players[&pid].conn;
             let mut budget = self.config.stream_bytes_per_tick;
-            while cursor < self.order.len() && budget > 0 {
-                let pos = self.order[cursor];
+            let total = self.teams[team].order.len();
+            while cursor < total && budget > 0 {
+                let pos = self.teams[team].order[cursor];
                 let wire = [pos.x as u16, pos.y as u16, pos.z as u16];
                 if originals && let Some(body) = self.original.get(&pos).cloned() {
                     let sent = self.send(
@@ -406,49 +560,212 @@ impl Game {
                 }
                 cursor += 1;
             }
-            let done = cursor >= self.order.len();
-            let ready = cursor >= self.near_count;
+            let done = cursor >= total;
+            let ready = cursor >= self.teams[team].near_count;
             let player = self.players.get_mut(&pid).expect("listed");
             player.stream.as_mut().expect("streaming").cursor = cursor;
             if done {
                 player.stream = None;
                 self.send(conn, &ServerMsg::EndOfStream);
             }
-            let player = self.players.get_mut(&pid).expect("listed");
-            if ready && !player.spawned {
-                player.spawned = true;
-                player.body = PlayerBody::new(self.spawn);
-                let pos = player.body.pos;
-                self.broadcast(&ServerMsg::Spawned { id: pid, pos });
+            if ready && self.players[&pid].life == Life::Waiting {
+                self.spawn(pid);
             }
         }
     }
 
+    /// Put a player into the world at one of their team's spawn points, fully stocked.
+    pub(crate) fn spawn(&mut self, pid: PlayerId) {
+        let tick = self.tick;
+        let Some(p) = self.players.get(&pid) else {
+            return;
+        };
+        let team = p.team as usize & 1;
+        let points = &self.teams[team].points;
+        let pos = points[self.next_spawn[team] % points.len()];
+        self.next_spawn[team] += 1;
+        let p = self.players.get_mut(&pid).expect("checked");
+        p.body = PlayerBody::new(pos);
+        p.queue.clear();
+        p.history.clear();
+        p.tools = ToolState::new(p.next_weapon, p.tools.colour);
+        p.life = Life::Alive {
+            health: rules::MAX_HEALTH,
+            protected_until: tick + rules::PROTECTION,
+        };
+        let msg = ServerMsg::Spawned {
+            id: pid,
+            pos,
+            team: p.team,
+            weapon: p.tools.weapon.to_u8(),
+        };
+        self.broadcast(&msg);
+    }
+
+    fn respawn_due(&mut self) {
+        let now = self.tick;
+        let due: Vec<PlayerId> = self
+            .players
+            .iter()
+            .filter(|(_, p)| matches!(p.life, Life::Dead { respawn_at } if now >= respawn_at))
+            .map(|(id, _)| *id)
+            .collect();
+        for pid in due {
+            self.spawn(pid);
+        }
+    }
+
+    /// Damage a player. Respects spawn protection; kills at 0 health.
+    pub(crate) fn hurt(
+        &mut self,
+        victim: PlayerId,
+        amount: u8,
+        attacker: Option<PlayerId>,
+        cause: KillCause,
+        from: Option<[f32; 3]>,
+    ) {
+        let tick = self.tick;
+        let Some(p) = self.players.get_mut(&victim) else {
+            return;
+        };
+        let Life::Alive {
+            health,
+            protected_until,
+        } = p.life
+        else {
+            return;
+        };
+        if tick < protected_until || amount == 0 {
+            return;
+        }
+        let left = health.saturating_sub(amount);
+        p.life = Life::Alive {
+            health: left,
+            protected_until,
+        };
+        let conn = p.conn;
+        self.send(
+            conn,
+            &ServerMsg::Damaged {
+                amount,
+                health: left,
+                from,
+            },
+        );
+        if left == 0 {
+            self.kill(victim, attacker, cause);
+        }
+    }
+
+    /// A player dies: announce it and start the respawn timer.
+    pub(crate) fn kill(&mut self, victim: PlayerId, killer: Option<PlayerId>, cause: KillCause) {
+        let respawn_at = self.tick + rules::RESPAWN;
+        if let Some(p) = self.players.get_mut(&victim) {
+            p.life = Life::Dead { respawn_at };
+            p.queue.clear();
+        }
+        self.broadcast(&ServerMsg::Killed {
+            killer,
+            victim,
+            cause,
+        });
+    }
+
     fn simulate(&mut self) {
-        for player in self.players.values_mut().filter(|p| p.spawned) {
-            player.tokens = (player.tokens + 1.0).min(INPUT_BURST);
+        let pids: Vec<PlayerId> = self.players.keys().copied().collect();
+        for pid in pids {
             let mut done = 0;
-            while done < MAX_INPUTS_PER_TICK && player.tokens >= 1.0 {
-                let Some((seq, frame)) = player.queue.pop_front() else {
+            while let Some(p) = self.players.get_mut(&pid) {
+                if p.life == Life::Waiting {
+                    break;
+                }
+                if done == 0 {
+                    p.tokens = (p.tokens + 1.0).min(INPUT_BURST);
+                }
+                if done >= MAX_INPUTS_PER_TICK || p.tokens < 1.0 {
+                    break;
+                }
+                let Some((seq, frame, view_tick)) = p.queue.pop_front() else {
                     break;
                 };
-                player.input = frame.into();
-                movement::tick(&self.world, &mut player.body, &player.input, &self.params);
-                player.ack = Some(seq);
-                player.tokens -= 1.0;
+                p.tokens -= 1.0;
+                p.ack = Some(seq);
                 done += 1;
+                if !p.alive() {
+                    continue;
+                }
+                p.input = frame.into();
+                let landing =
+                    movement::tick(&self.world, &mut p.body, &p.input, &self.params).landing;
+                if let Some(l) = landing
+                    && l.fall_damage >= 1.0
+                {
+                    let dmg = l.fall_damage.min(255.0) as u8;
+                    self.hurt(pid, dmg, None, KillCause::Fall, None);
+                }
+                let Some(p) = self.players.get_mut(&pid).filter(|p| p.alive()) else {
+                    continue;
+                };
+                if let Some(action) = p.tools.tick(seq as u64, frame.tools()) {
+                    combat::act(self, pid, seq, view_tick, action);
+                }
             }
+        }
+    }
+
+    fn record_history(&mut self) {
+        let tick = self.tick;
+        for p in self.players.values_mut().filter(|p| p.alive()) {
+            if p.history.len() == HISTORY_TICKS {
+                p.history.pop_front();
+            }
+            p.history.push_back(Past {
+                tick,
+                pos: p.body.pos,
+                crouched: p.body.crouched,
+                yaw: p.input.yaw,
+            });
         }
     }
 
     fn send_states(&mut self) {
-        let own: Vec<(ConnId, u32, BodyState)> = self
+        let own: Vec<(ConnId, ServerMsg)> = self
             .players
             .values()
-            .filter_map(|p| Some((p.conn, p.ack?, p.body.into())))
+            .filter_map(|p| {
+                Some((
+                    p.conn,
+                    ServerMsg::OwnState {
+                        ack: p.ack?,
+                        state: BodyState::from(p.body),
+                        tools: p.tools,
+                        health: p.health(),
+                    },
+                ))
+            })
             .collect();
-        for (conn, ack, state) in own {
-            self.send(conn, &ServerMsg::OwnState { ack, state });
+        for (conn, msg) in own {
+            self.send(conn, &msg);
+        }
+        // Tool or colour changes are announced; tools also travel with player updates.
+        let held_changes: Vec<ServerMsg> = self
+            .players
+            .iter_mut()
+            .filter(|(_, p)| p.alive())
+            .filter_map(|(id, p)| {
+                let now = (p.tools.tool.to_u8(), p.tools.colour);
+                (now != p.shown).then(|| {
+                    p.shown = now;
+                    ServerMsg::HeldTool {
+                        id: *id,
+                        tool: now.0,
+                        colour: now.1,
+                    }
+                })
+            })
+            .collect();
+        for msg in held_changes {
+            self.broadcast(&msg);
         }
         if !self.tick.is_multiple_of(self.config.players_every) {
             return;
@@ -456,13 +773,21 @@ impl Game {
         let all: Vec<RemotePlayer> = self
             .players
             .iter()
-            .filter(|(_, p)| p.spawned)
-            .map(|(id, p)| RemotePlayer::quantise(*id, &p.body, p.input.yaw, p.input.pitch))
+            .filter(|(_, p)| p.alive())
+            .map(|(id, p)| {
+                RemotePlayer::quantise(
+                    *id,
+                    &p.body,
+                    p.input.yaw,
+                    p.input.pitch,
+                    p.tools.tool.to_u8(),
+                )
+            })
             .collect();
         let receivers: Vec<(PlayerId, ConnId)> = self
             .players
             .iter()
-            .filter(|(_, p)| p.spawned)
+            .filter(|(_, p)| p.life != Life::Waiting)
             .map(|(id, p)| (*id, p.conn))
             .collect();
         for (me, conn) in receivers {
@@ -497,6 +822,8 @@ impl Game {
         for id in idle {
             self.send(id, &ServerMsg::KeepAlive);
         }
+        self.block_damage
+            .retain(|_, (_, last)| tick.wrapping_sub(*last) < rules::BLOCK_HEAL);
     }
 
     /// Place (`Some`) or remove (`None`) a block, broadcasting the result.
@@ -505,6 +832,7 @@ impl Game {
             Some(c) => self.world.place_block(pos, c)?,
             None => {
                 self.world.remove_block(pos)?;
+                self.block_damage.remove(&pos);
             }
         }
         self.world.take_changed();
@@ -523,29 +851,62 @@ impl Game {
     }
 }
 
-/// The first team spawn area's center, or else the highest ground at the map center.
-fn choose_spawn(world: &World, metadata: &webspades_sim::map::MapMetadata) -> [f32; 3] {
-    if let Some(area) = metadata.spawns.iter().flat_map(|s| &s.areas).next() {
-        return [
-            (area.min[0] + area.max[0]) * 0.5,
-            (area.min[1] + area.max[1]) * 0.5,
-            area.min[2],
-        ];
+/// Every chunk ordered nearest to `spawn` first, and how many of them may lie within `radius`.
+fn streaming_order(world: &World, spawn: [f32; 3], radius: f32) -> (Vec<ChunkPos>, usize) {
+    let mut order: Vec<ChunkPos> = world.chunks().map(|(p, _)| p).collect();
+    let dist2 = |c: &ChunkPos| {
+        let m = c.center();
+        let d = [m[0] - spawn[0], m[1] - spawn[1], m[2] - spawn[2]];
+        d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
+    };
+    order.sort_by(|a, b| dist2(a).total_cmp(&dist2(b)).then(a.cmp(b)));
+    // A chunk is "near" if any part of it may be within the radius.
+    let reach = radius + CHUNK_SIZE as f32 * BLOCK_SIZE * 0.866;
+    let near_count = order
+        .iter()
+        .take_while(|c| dist2(c) <= reach * reach)
+        .count();
+    (order, near_count)
+}
+
+/// Spawn points for a team: the centres of its spawn areas from the map, or else the highest
+/// standing spot on the map's centre line in the west (Blue) or east (Green) quarter.
+fn team_spawn_points(world: &World, metadata: &MapMetadata, team: u8) -> Vec<[f32; 3]> {
+    let from_map: Vec<[f32; 3]> = metadata
+        .spawns
+        .iter()
+        .filter(|s| s.team == team)
+        .flat_map(|s| &s.areas)
+        .map(|a| {
+            [
+                (a.min[0] + a.max[0]) * 0.5,
+                (a.min[1] + a.max[1]) * 0.5,
+                a.min[2],
+            ]
+        })
+        .collect();
+    if !from_map.is_empty() {
+        return from_map;
     }
     let size = world.size();
-    let (x, y) = ((size.x / 2) as i32, (size.y / 2) as i32);
-    let top = (0..size.z as i32)
+    let x = if team == 0 {
+        size.x / 4
+    } else {
+        size.x * 3 / 4
+    } as i32;
+    let y = (size.y / 2) as i32;
+    vec![highest_standing_spot(world, x, y)]
+}
+
+/// Bottom-centre position standing on the highest non-air block of column (x, y).
+pub(crate) fn highest_standing_spot(world: &World, x: i32, y: i32) -> [f32; 3] {
+    let top = (0..world.size().z as i32)
         .rev()
         .find(|z| world.block(BlockPos::new(x, y, *z)) != webspades_sim::Block::Air)
         .unwrap_or(1);
     let c = BlockPos::new(x, y, top + 1).min_corner();
-    [
-        c[0] + BLOCK_SIZE * 0.5,
-        c[1] + BLOCK_SIZE * 0.5,
-        c[2] + 0.001,
-    ]
+    [c[0], c[1], c[2] + 0.001]
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -615,7 +976,7 @@ mod tests {
         send(game, &c, ClientMsg::MapStatus { cached: None });
         for _ in 0..200 {
             game.tick();
-            if game.players.values().any(|p| p.conn == id && p.spawned) {
+            if game.players.values().any(|p| p.conn == id && p.alive()) {
                 break;
             }
         }
@@ -708,7 +1069,8 @@ mod tests {
             }
         }
         let before_spawn = before_spawn.expect("spawned");
-        for pos in &game.order[..game.near_count] {
+        let team = &game.teams[0];
+        for pos in &team.order[..team.near_count] {
             if game.original.contains_key(pos) {
                 assert!(before_spawn.contains(pos), "{pos:?} arrived after spawning");
             }
@@ -755,6 +1117,7 @@ mod tests {
                 &mut game,
                 &c,
                 ClientMsg::Input {
+                    view_tick: 0,
                     first_seq: seq,
                     frames: vec![fwd],
                 },
@@ -789,6 +1152,7 @@ mod tests {
                 &mut game,
                 &c,
                 ClientMsg::Input {
+                    view_tick: 0,
                     first_seq: tick * 10,
                     frames: vec![fwd; 10],
                 },
@@ -873,6 +1237,7 @@ mod tests {
                     &mut game,
                     c,
                     ClientMsg::Input {
+                        view_tick: 0,
                         first_seq: seq,
                         frames: vec![frame],
                     },
@@ -897,3 +1262,7 @@ mod tests {
         assert!(per_second <= 64.0 * 1024.0, "{per_second} B/s");
     }
 }
+
+#[cfg(test)]
+#[path = "combat_tests.rs"]
+mod combat_tests;

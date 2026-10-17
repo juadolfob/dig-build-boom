@@ -6,9 +6,10 @@
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use webspades_sim::map::{CellCode, ChunkBody, ContentHash, MapHeader};
 use webspades_sim::movement::{MoveInput, PlayerBody};
+use webspades_sim::tools::{Tool, ToolInput, ToolState};
 
 /// Bumped whenever messages change incompatibly.
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 2;
 
 /// Largest message either side accepts (1 MiB).
 pub const MAX_MESSAGE_SIZE: usize = 1 << 20;
@@ -36,11 +37,26 @@ pub enum ClientMsg {
         cached: Option<ContentHash>,
     },
     /// The newest inputs, newest last; the first frame's sequence number is `first_seq`.
+    /// `view_tick` is the server tick the client was showing for other players (for lag
+    /// compensation).
     Input {
         first_seq: u32,
+        view_tick: u32,
         frames: Vec<InputFrame>,
     },
     KeepAlive,
+    ChooseTeam {
+        team: u8,
+    },
+    /// Weapon for the next life.
+    ChooseWeapon {
+        weapon: u8,
+    },
+    SetColour {
+        rgb: u32,
+    },
+    /// Take the colour of the block the player is aiming at.
+    PickColour,
 }
 
 /// Messages from server to client.
@@ -55,6 +71,7 @@ pub enum ServerMsg {
     PlayerJoined {
         id: PlayerId,
         name: String,
+        team: u8,
     },
     PlayerLeft {
         id: PlayerId,
@@ -71,11 +88,15 @@ pub enum ServerMsg {
     Spawned {
         id: PlayerId,
         pos: [f32; 3],
+        team: u8,
+        weapon: u8,
     },
     /// The receiving player's authoritative state after processing input `ack`.
     OwnState {
         ack: u32,
         state: BodyState,
+        tools: ToolState,
+        health: u8,
     },
     /// Other players, quantised.
     Players {
@@ -90,6 +111,47 @@ pub enum ServerMsg {
         rgb: u32,
     },
     KeepAlive,
+    TeamChanged {
+        id: PlayerId,
+        team: u8,
+    },
+    Killed {
+        killer: Option<PlayerId>,
+        victim: PlayerId,
+        cause: KillCause,
+    },
+    /// Sent to the player who took damage.
+    Damaged {
+        amount: u8,
+        health: u8,
+        /// Where the damage came from, if anywhere.
+        from: Option<[f32; 3]>,
+    },
+    /// Another player fired: one direction per pellet.
+    Shot {
+        shooter: PlayerId,
+        origin: [f32; 3],
+        directions: Vec<[f32; 3]>,
+    },
+    BlockDamage {
+        pos: [u16; 3],
+        damage: u8,
+    },
+    HeldTool {
+        id: PlayerId,
+        tool: u8,
+        colour: u32,
+    },
+}
+
+/// Why a player died.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum KillCause {
+    Weapon(u8),
+    Headshot(u8),
+    Spade,
+    Fall,
+    TeamChange,
 }
 
 /// Why the server refused a hello.
@@ -121,6 +183,7 @@ impl core::fmt::Display for Reject {
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub struct InputFrame {
     pub keys: u16,
+    pub tool: u8,
     pub yaw: f32,
     pub pitch: f32,
 }
@@ -135,6 +198,35 @@ impl InputFrame {
     const SPRINT: u16 = 1 << 6;
     const SNEAK: u16 = 1 << 7;
     const AIM: u16 = 1 << 8;
+    const PRIMARY: u16 = 1 << 9;
+    const SECONDARY: u16 = 1 << 10;
+    const RELOAD: u16 = 1 << 11;
+    const FINE: u16 = 1 << 12;
+
+    /// Movement plus tool input for one tick.
+    pub fn new(movement: MoveInput, tools: ToolInput) -> Self {
+        let bit = |on: bool, b: u16| if on { b } else { 0 };
+        let mut f = Self::from(movement);
+        f.keys |= bit(tools.primary, Self::PRIMARY)
+            | bit(tools.secondary, Self::SECONDARY)
+            | bit(tools.reload, Self::RELOAD)
+            | bit(tools.fine, Self::FINE);
+        f.tool = tools.tool.to_u8();
+        f
+    }
+
+    /// The tool part of this input.
+    pub fn tools(&self) -> ToolInput {
+        let on = |b: u16| self.keys & b != 0;
+        ToolInput {
+            tool: Tool::from_u8(self.tool),
+            primary: on(Self::PRIMARY),
+            secondary: on(Self::SECONDARY),
+            reload: on(Self::RELOAD),
+            fine: on(Self::FINE),
+            crouch: on(Self::CROUCH),
+        }
+    }
 }
 
 impl From<MoveInput> for InputFrame {
@@ -150,6 +242,7 @@ impl From<MoveInput> for InputFrame {
                 | bit(i.sprint, Self::SPRINT)
                 | bit(i.sneak, Self::SNEAK)
                 | bit(i.aim, Self::AIM),
+            tool: Tool::Gun.to_u8(),
             yaw: i.yaw,
             pitch: i.pitch,
         }
@@ -224,10 +317,11 @@ pub struct RemotePlayer {
     pub pitch: u16,
     /// Bit 0: crouched.
     pub flags: u8,
+    pub tool: u8,
 }
 
 impl RemotePlayer {
-    pub fn quantise(id: PlayerId, body: &PlayerBody, yaw: f32, pitch: f32) -> Self {
+    pub fn quantise(id: PlayerId, body: &PlayerBody, yaw: f32, pitch: f32, tool: u8) -> Self {
         use core::f32::consts::{PI, TAU};
         let q = |v: f32| (v * POSITION_SCALE).round() as i32;
         let turn = yaw.rem_euclid(TAU) / TAU;
@@ -237,6 +331,7 @@ impl RemotePlayer {
             yaw: (turn * 65536.0) as u32 as u16,
             pitch: (((pitch / PI) + 0.5).clamp(0.0, 1.0) * 65535.0).round() as u16,
             flags: body.crouched as u8,
+            tool,
         }
     }
 
@@ -294,11 +389,15 @@ impl Message for ClientMsg {
             ClientMsg::MapStatus { .. } => 1,
             ClientMsg::Input { .. } => 2,
             ClientMsg::KeepAlive => 3,
+            ClientMsg::ChooseTeam { .. } => 4,
+            ClientMsg::ChooseWeapon { .. } => 5,
+            ClientMsg::SetColour { .. } => 6,
+            ClientMsg::PickColour => 7,
         }
     }
 
     fn known_type(id: u8) -> bool {
-        id <= 3
+        id <= 7
     }
 }
 
@@ -317,11 +416,17 @@ impl Message for ServerMsg {
             ServerMsg::BlockChange { .. } => 9,
             ServerMsg::FogColour { .. } => 10,
             ServerMsg::KeepAlive => 11,
+            ServerMsg::TeamChanged { .. } => 12,
+            ServerMsg::Killed { .. } => 13,
+            ServerMsg::Damaged { .. } => 14,
+            ServerMsg::Shot { .. } => 15,
+            ServerMsg::BlockDamage { .. } => 16,
+            ServerMsg::HeldTool { .. } => 17,
         }
     }
 
     fn known_type(id: u8) -> bool {
-        id <= 11
+        id <= 17
     }
 }
 
@@ -380,6 +485,7 @@ mod tests {
             ServerMsg::PlayerJoined {
                 id: 1,
                 name: "Deuce".into(),
+                team: 1,
             },
             ServerMsg::PlayerLeft { id: 1 },
             ServerMsg::Chunk {
@@ -391,10 +497,14 @@ mod tests {
             ServerMsg::Spawned {
                 id: 1,
                 pos: [1.0, 2.0, 3.0],
+                team: 0,
+                weapon: 2,
             },
             ServerMsg::OwnState {
                 ack: 99,
                 state: PlayerBody::new([1.5, 2.5, 3.5]).into(),
+                tools: ToolState::new(webspades_sim::tools::Weapon::Smg, 0x123456),
+                health: 73,
             },
             ServerMsg::Players {
                 tick: 5,
@@ -403,6 +513,7 @@ mod tests {
                     &PlayerBody::new([10.0, 20.0, 30.0]),
                     1.0,
                     0.5,
+                    1,
                 )],
             },
             ServerMsg::BlockChange {
@@ -411,6 +522,31 @@ mod tests {
             },
             ServerMsg::FogColour { rgb: 0x330000 },
             ServerMsg::KeepAlive,
+            ServerMsg::TeamChanged { id: 4, team: 1 },
+            ServerMsg::Killed {
+                killer: Some(2),
+                victim: 4,
+                cause: KillCause::Headshot(0),
+            },
+            ServerMsg::Damaged {
+                amount: 49,
+                health: 51,
+                from: Some([1.0, 2.0, 3.0]),
+            },
+            ServerMsg::Shot {
+                shooter: 2,
+                origin: [1.0, 2.0, 3.0],
+                directions: vec![[1.0, 0.0, 0.0]; 8],
+            },
+            ServerMsg::BlockDamage {
+                pos: [1, 2, 3],
+                damage: 50,
+            },
+            ServerMsg::HeldTool {
+                id: 2,
+                tool: 1,
+                colour: 0xFF0000,
+            },
         ]
     }
 
@@ -425,9 +561,14 @@ mod tests {
             },
             ClientMsg::Input {
                 first_seq: 10,
+                view_tick: 1234,
                 frames: vec![InputFrame::default(); INPUT_REDUNDANCY],
             },
             ClientMsg::KeepAlive,
+            ClientMsg::ChooseTeam { team: 1 },
+            ClientMsg::ChooseWeapon { weapon: 2 },
+            ClientMsg::SetColour { rgb: 0x00FF00 },
+            ClientMsg::PickColour,
         ]
     }
 
@@ -462,8 +603,8 @@ mod tests {
             Err(DecodeError::UnknownType(200))
         );
         assert_eq!(
-            decode::<ServerMsg>(&[12]),
-            Err(DecodeError::UnknownType(12))
+            decode::<ServerMsg>(&[18]),
+            Err(DecodeError::UnknownType(18))
         );
         assert_eq!(decode::<ServerMsg>(&[]), Err(DecodeError::Empty));
     }
@@ -504,12 +645,32 @@ mod tests {
         assert_eq!(MoveInput::from(InputFrame::from(input)), input);
         let hostile = InputFrame {
             keys: u16::MAX,
+            tool: 200,
             yaw: f32::NAN,
             pitch: 100.0,
         };
         let m = MoveInput::from(hostile);
         assert_eq!(m.yaw, 0.0);
         assert_eq!(m.pitch, core::f32::consts::FRAC_PI_2);
+    }
+
+    #[test]
+    fn input_frame_carries_tool_input() {
+        use webspades_sim::tools::Tool;
+        let tools = ToolInput {
+            tool: Tool::Block,
+            primary: true,
+            fine: true,
+            crouch: true,
+            ..Default::default()
+        };
+        let movement = MoveInput {
+            crouch: true,
+            ..Default::default()
+        };
+        let frame = InputFrame::new(movement, tools);
+        assert_eq!(frame.tools(), tools);
+        assert_eq!(MoveInput::from(frame), movement);
     }
 
     #[test]
@@ -525,7 +686,7 @@ mod tests {
     #[test]
     fn remote_quantisation_is_close() {
         let body = PlayerBody::new([123.456, 78.9, 40.25]);
-        let q = RemotePlayer::quantise(1, &body, -0.5, 0.3);
+        let q = RemotePlayer::quantise(1, &body, -0.5, 0.3, 0);
         for (a, b) in q.position().iter().zip(body.pos) {
             assert!((a - b).abs() <= 0.5 / POSITION_SCALE);
         }
