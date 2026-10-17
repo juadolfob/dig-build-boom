@@ -92,6 +92,8 @@ export type Session = typeof(setmetatable(
 		lastAction: Tools.Action?,
 		lastActionAt: number,
 		changedBlocks: { { number } },
+		-- Settings from the server: whether loading worked, and the saved JSON.
+		settings: { ok: boolean, json: string }?,
 		now: number,
 	},
 	Session
@@ -137,6 +139,7 @@ function Session.new(send: Send): Session
 		lastAction = nil,
 		lastActionAt = 0,
 		changedBlocks = {},
+		settings = nil,
 		now = 0,
 	}, Session)
 	return self
@@ -192,7 +195,13 @@ function Session.receive(self: Session, buf: buffer)
 	local r = Protocol.reader(buf)
 	local kind = Protocol.ru8(r)
 	-- Until the world is loaded, keep everything that changes it for later.
-	if not self.ready and kind ~= Protocol.SV_WELCOME and kind ~= Protocol.SV_STATE and kind ~= Protocol.SV_PLAYERS then
+	if
+		not self.ready
+		and kind ~= Protocol.SV_WELCOME
+		and kind ~= Protocol.SV_STATE
+		and kind ~= Protocol.SV_PLAYERS
+		and kind ~= Protocol.SV_SETTINGS
+	then
 		table.insert(self.backlog, buf)
 		return
 	end
@@ -329,6 +338,9 @@ function Session.receive(self: Session, buf: buffer)
 		table.insert(self.messages, { text = Protocol.rstr(r), at = self.now })
 	elseif kind == Protocol.SV_FOG then
 		self.fogColour = Protocol.ru32(r)
+	elseif kind == Protocol.SV_SETTINGS then
+		local ok = Protocol.rbool(r)
+		self.settings = { ok = ok, json = Protocol.rstr(r) }
 	end
 end
 
@@ -567,6 +579,12 @@ function Session.damageAt(self: Session, x: number, y: number, z: number): numbe
 	end
 	local entry = self.blockDamage[x + w.sizeX * (y + w.sizeY * z)]
 	return if entry then entry.damage else 0
+end
+
+function Session.saveSettings(self: Session, json: string)
+	self.send.event(Protocol.message(Protocol.CL_SAVE_SETTINGS, function(w)
+		Protocol.str(w, json)
+	end))
 end
 
 function Session.respawnIn(self: Session): number

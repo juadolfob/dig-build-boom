@@ -264,6 +264,15 @@ function Match.join(self: Match, pid: number, name: string, godAllowed: boolean)
 	end
 end
 
+-- Change a player's shown name (for example when another player shares their display name).
+function Match.rename(self: Match, pid: number, name: string)
+	local p = self.players[pid]
+	if p and p.name ~= name then
+		p.name = name
+		self:broadcast(joinedMessage(p))
+	end
+end
+
 function Match.leave(self: Match, pid: number)
 	if not self.players[pid] then
 		return

@@ -1,11 +1,16 @@
 {
   "name": "WebSpades",
-  "globIgnorePaths": ["**/*.spec.luau"],
+  "globIgnorePaths": [
+    "**/*.spec.luau"
+  ],
   "tree": {
     "$className": "DataModel",
     "ReplicatedStorage": {
       "Shared": {
         "$path": "src/shared"
+      },
+      "Common": {
+        "$path": "src/common"
       }
     },
     "ServerScriptService": {
@@ -46,15 +51,27 @@
         "Technology": "Voxel",
         "GlobalShadows": false,
         "Brightness": 0,
-        "Ambient": [1, 1, 1],
-        "OutdoorAmbient": [1, 1, 1],
+        "Ambient": [
+          1,
+          1,
+          1
+        ],
+        "OutdoorAmbient": [
+          1,
+          1,
+          1
+        ],
         "EnvironmentDiffuseScale": 0,
         "EnvironmentSpecularScale": 0,
         "ExposureCompensation": 0,
         "ClockTime": 12,
         "FogStart": 0,
         "FogEnd": 220,
-        "FogColor": [0.502, 0.91, 1]
+        "FogColor": [
+          0.502,
+          0.91,
+          1
+        ]
       }
     }
   }
