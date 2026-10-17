@@ -1,0 +1,44 @@
+## 1. Shared rules (`sim`)
+
+- [ ] 1.1 Add `sim::ray`: voxel traversal up to 128 m, ray-vs-box slab test, first-hit selection with a skip predicate (teammates)
+- [ ] 1.2 Add hit zones (37% / 72% height split, 0.6 m head area, 0.3 m arm offset along the target's right vector), with tests for the spec scenarios
+- [ ] 1.3 Add `sim::building`: aligned 1 m cube cells, single cell, 2 × 2 × 6 dig column, player-overlap check, with tests
+- [ ] 1.4 Add `sim::tools`: tool and weapon definitions (AoS value table), tick timings, magazine/reserve/reload state machine (incl. shotgun shell-by-shell and interruption), switch delay, deterministic pellet spread from (player, seq, pellet), recoil values
+- [ ] 1.5 Unit tests covering the `combat/weapons` scenarios (fire rate, empty magazine, rifle reload, shotgun interruption, aimed spread)
+
+## 2. Protocol (`proto`)
+
+- [ ] 2.1 Bump `PROTOCOL_VERSION` to 2; extend `InputFrame` (buttons, tool) and `Input` (view_tick)
+- [ ] 2.2 Add messages: ChooseTeam, ChooseWeapon, SetColour, PickColour, TeamChanged, Killed, Damaged, Inventory, Shot, BlockDamage, HeldTool; add team to PlayerJoined/Spawned, weapon to Spawned, tool to RemotePlayer
+- [ ] 2.3 Round-trip tests for every new message, and type-id order tests
+
+## 3. Server
+
+- [ ] 3.1 Teams: assignment to the smaller team, switching (death with "changed team" cause), friendly-fire filter, spawn areas with the quarter-line fallback
+- [ ] 3.2 Life state: health, damage, death and kill broadcast, 5 s respawn with chosen weapon and full refill, 2 s spawn protection ended by firing or swinging; apply fall damage from landing events; drop inputs while dead
+- [ ] 3.3 Inventory per player, tool switching and timings from `sim::tools`, `Inventory` messages on change
+- [ ] 3.4 Position history ring buffer (16 ticks) and lag-compensated hit tests clamped to 250 ms
+- [ ] 3.5 Guns: firing per tick, pellets, damage by zone, block damage, `Shot` broadcast
+- [ ] 3.6 Spade: swing hits (blocks 50, players 80), column dig, stock refunds
+- [ ] 3.7 Building: placement target within 5 m, 1 m cube / 0.5 m fine (Shift or fine key), cost and stock check, player overlap, 0.5 s rate
+- [ ] 3.8 Block damage map with 10 s fading and `BlockDamage` broadcast; removal through the normal water rule
+- [ ] 3.9 Colour: `SetColour`, `PickColour` (5 m reach), `HeldTool` broadcast
+- [ ] 3.10 Server tests covering the `game/teams`, `player/health`, `tools/*`, `world/block-damage` and `combat/hit-detection` scenarios (incl. a 100 ms lag-compensation test and the rewind limit)
+
+## 4. Client
+
+- [ ] 4.1 New bindings and settings: tools 1–3, wheel, primary/secondary, reload, pick colour, palette arrows, team and weapon choice keys, fine placement (Alt)
+- [ ] 4.2 Send the extended input (buttons, tool, view_tick) and choice messages; handle all new server messages in the session
+- [ ] 4.3 Local tool prediction (ammo, cooldowns, reload) corrected by `Inventory`; recoil applied to the view
+- [ ] 4.4 Block damage map with client-side fading; darken damaged blocks in the mesher and re-mesh affected chunks
+- [ ] 4.5 Rendering: tracer line pipeline, team-coloured player boxes with a held-tool box, first-person placeholder tools
+- [ ] 4.6 HUD: health, ammo, tool bar, block count and colour, AoS-layout palette, crosshair, kill feed, damage flash
+- [ ] 4.7 Screens: respawn countdown with weapon choice, team choice, weapon choice
+- [ ] 4.8 Block placement preview: outline of the cells that will be filled (1 m or 0.5 m)
+
+## 5. Docs and checks
+
+- [ ] 5.1 Record the building decisions in `docs/decisions.md` and new follow-ups in `docs/improvements/`
+- [ ] 5.2 Check weapon, spade and block values against BetterSpades and piqueserver; record any differences in design.md
+- [ ] 5.3 End-to-end test: two headless clients on opposite teams, one shoots the other to death, the victim respawns after 5 s
+- [ ] 5.4 Manual play test in the browser: build, dig, shoot each gun, die, respawn, switch teams

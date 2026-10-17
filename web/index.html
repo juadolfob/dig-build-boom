@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WebSpades</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #14191f; overflow: hidden; }
+    canvas#webspades { display: block; width: 100vw; height: 100vh; outline: none; }
+    #fatal {
+      display: none; position: fixed; inset: 0; margin: auto; max-width: 36rem; height: fit-content;
+      padding: 1.5rem; border-radius: 8px; background: #2a1d1d; color: #ffd9d4;
+      font: 16px/1.5 system-ui, sans-serif;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="webspades" tabindex="0"></canvas>
+  <div id="fatal" role="alert"></div>
+  <script type="module">
+    const fatal = (msg) => {
+      const el = document.getElementById("fatal");
+      el.textContent = msg;
+      el.style.display = "block";
+    };
+    const hasWebGpu = !!navigator.gpu;
+    const hasWebGl2 = !!document.createElement("canvas").getContext("webgl2");
+    if (!hasWebGpu && !hasWebGl2) {
+      fatal("Your browser supports neither WebGPU nor WebGL2, which WebSpades needs. Please use a current version of Chrome, Edge, Firefox or Safari.");
+    } else {
+      try {
+        const game = await import("./webspades_client.js");
+        await game.default();
+        game.run_web();
+      } catch (e) {
+        console.error(e);
+        fatal("WebSpades failed to start: " + (e && e.message || e));
+      }
+    }
+  </script>
+</body>
+</html>
