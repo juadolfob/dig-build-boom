@@ -1,0 +1,21 @@
+[package]
+name = "webspades-tools"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "webspades_tools"
+path = "src/lib.rs"
+
+[[bin]]
+name = "webspades-tools"
+path = "src/main.rs"
+
+[dependencies]
+webspades-sim.workspace = true
+clap = { version = "4", features = ["derive"] }
+
+[lints]
+workspace = true

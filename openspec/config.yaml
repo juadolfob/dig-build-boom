@@ -1,0 +1,22 @@
+schema: spec-driven
+
+context: |
+  WebSpades is a new voxel FPS inspired by Ace of Spades 0.75 (build, dig, shoot),
+  written from scratch in Rust. It is NOT a port and NOT protocol-compatible with
+  existing AoS clients/servers (OpenSpades, BetterSpades, piqueserver).
+  Existing clients are behavioural references only; do not translate GPL code.
+  - Block edge length is 0.5 m (AoS uses 1 m). All physics/gameplay values are
+    specified in meters, never in block counts.
+  - Primary target: browser via WASM (WebGL2/WebGPU). Native desktop build must also work.
+  - Server is authoritative and written in Rust; client and server share one simulation crate.
+  - Transport is browser-compatible only (WebSocket now, WebTransport later). No raw UDP/ENet.
+  - Cargo workspace layout: crates/{sim,proto,client,server,tools}.
+
+rules:
+  specs:
+    - Express gameplay quantities in SI units (m, s, m/s) with block equivalents in parentheses
+    - Every requirement needs at least one testable scenario
+  design:
+    - Call out where behaviour deliberately differs from AoS 0.75 and why
+  tasks:
+    - Keep tasks small enough to finish and verify in under 2 hours

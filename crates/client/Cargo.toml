@@ -1,0 +1,13 @@
+[package]
+name = "webspades-client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+webspades-sim.workspace = true
+webspades-proto.workspace = true
+
+[lints]
+workspace = true

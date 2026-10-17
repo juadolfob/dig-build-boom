@@ -1,0 +1,36 @@
+[package]
+name = "webspades-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "webspades_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "webspades-server"
+path = "src/main.rs"
+
+[dependencies]
+webspades-sim.workspace = true
+webspades-proto.workspace = true
+tokio = { version = "1.53", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util", "signal"] }
+tokio-tungstenite = "0.30.0"
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+rustls-pemfile = "2.2.0"
+wtransport = { version = "0.7.2", features = ["self-signed"] }
+clap = { version = "4", features = ["derive"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tokio = { version = "1.53", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util"] }
+tokio-tungstenite = "0.30.0"
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
+wtransport = { version = "0.7.2", features = ["self-signed", "dangerous-configuration"] }
