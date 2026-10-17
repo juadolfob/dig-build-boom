@@ -1,0 +1,945 @@
+--!strict
+-- The authoritative match (see `net/sync`, `game/*`, `player/health`, `tools/*`, `combat/*`):
+-- players, teams, life and respawn, inputs, combat with lag compensation, building, grenades,
+-- god mode and fog of war. Pure Luau: the Roblox server script feeds it messages and ticks,
+-- and passes functions that send buffers to players. Lune tests run it with simulated clients.
+
+local Block = require("./Block")
+local Building = require("./Building")
+local Grenade = require("./Grenade")
+local MapPackage = require("./MapPackage")
+local Movement = require("./Movement")
+local PlayerSim = require("./PlayerSim")
+local Protocol = require("./Protocol")
+local Ray = require("./Ray")
+local Tools = require("./Tools")
+local World = require("./World")
+
+local Match = {}
+Match.__index = Match
+
+Match.TEAM_COLOURS = { [0] = 0x2F5FE0, [1] = 0x3FB04F }
+Match.TEAM_NAMES = { [0] = "Blue", [1] = "Green" }
+Match.DEFAULT_BLOCK_COLOUR = 0x7F7F7F
+Match.HISTORY_TICKS = 16
+Match.MAX_REWIND = 15
+Match.INPUT_BURST = 6
+Match.MAX_INPUTS_PER_TICK = 3
+Match.STATE_EVERY = 2
+Match.FOG_OF_WAR = 136
+Match.MAX_GAP_FILL = 30
+Match.GOD_NOTICE_TICKS = 120
+Match.MAX_QUEUE = 64
+
+local P = PlayerSim.PARAMS
+local TICK = Movement.TICK
+
+export type Out = {
+	-- Unreliable message to one player.
+	state: (pid: number, buf: buffer) -> (),
+	-- Reliable message to one player.
+	event: (pid: number, buf: buffer) -> (),
+}
+
+export type Config = {
+	mapName: string,
+	fogColour: number,
+}
+
+type Past = { tick: number, x: number, y: number, z: number, crouched: boolean, yaw: number }
+type Queued = { seq: number, frame: Protocol.Frame, view: number }
+
+export type Player = {
+	id: number,
+	name: string,
+	team: number,
+	body: Movement.Body,
+	frame: Protocol.Frame,
+	tools: Tools.State,
+	queue: { Queued },
+	nextSeq: number?,
+	ack: number?,
+	tokens: number,
+	life: "waiting" | "alive" | "dead",
+	health: number,
+	protectedUntil: number,
+	respawnAt: number,
+	nextWeapon: number,
+	history: { Past },
+	shownTool: number,
+	shownColour: number,
+	-- Input frames the server had to make up because they never arrived.
+	gapFilled: number,
+	godAllowed: boolean,
+	god: boolean,
+	godNotices: { [number]: number },
+	ready: boolean,
+}
+
+export type Match = typeof(setmetatable(
+	{} :: {
+		world: World.World,
+		header: MapPackage.Header,
+		config: Config,
+		out: Out,
+		tick: number,
+		players: { [number]: Player },
+		order: { number },
+		spawnCount: { [number]: number },
+		blockDamage: { [number]: { damage: number, tick: number } },
+		changed: { [number]: number },
+		pendingBlocks: { Protocol.BlockChange },
+		grenades: { Grenade.Grenade },
+		nextGrenadeId: number,
+	},
+	Match
+))
+
+local function blockKey(world: World.World, x: number, y: number, z: number): number
+	return x + world.sizeX * (y + world.sizeY * z)
+end
+
+function Match.new(world: World.World, header: MapPackage.Header, config: Config, out: Out): Match
+	local self = setmetatable({
+		world = world,
+		header = header,
+		config = config,
+		out = out,
+		tick = 0,
+		players = {},
+		order = {},
+		spawnCount = { [0] = 0, [1] = 0 },
+		blockDamage = {},
+		changed = {},
+		pendingBlocks = {},
+		grenades = {},
+		nextGrenadeId = 1,
+	}, Match)
+	world:addListener(function(x, y, z, value)
+		self.changed[blockKey(world, x, y, z)] = value
+		table.insert(self.pendingBlocks, { x, y, z, value })
+	end)
+	return self
+end
+
+-- Messaging --------------------------------------------------------------------------------
+
+function Match.send(self: Match, pid: number, buf: buffer)
+	if self.players[pid] then
+		self.out.event(pid, buf)
+	end
+end
+
+function Match.broadcast(self: Match, buf: buffer, except: number?)
+	for _, id in self.order do
+		if id ~= except then
+			self.out.event(id, buf)
+		end
+	end
+end
+
+local function joinedMessage(p: Player): buffer
+	return Protocol.message(Protocol.SV_JOINED, function(w)
+		Protocol.u8(w, p.id)
+		Protocol.u8(w, p.team)
+		Protocol.str(w, p.name)
+	end)
+end
+
+local function spawnedMessage(p: Player): buffer
+	return Protocol.message(Protocol.SV_SPAWNED, function(w)
+		Protocol.u8(w, p.id)
+		Protocol.u8(w, p.team)
+		Protocol.u8(w, p.tools.weapon)
+		Protocol.f64(w, p.body.x)
+		Protocol.f64(w, p.body.y)
+		Protocol.f64(w, p.body.z)
+	end)
+end
+
+local function heldToolMessage(p: Player): buffer
+	return Protocol.message(Protocol.SV_HELD_TOOL, function(w)
+		Protocol.u8(w, p.id)
+		Protocol.u8(w, p.tools.tool)
+		Protocol.u32(w, p.tools.colour)
+	end)
+end
+
+local function godMessage(p: Player): buffer
+	return Protocol.message(Protocol.SV_GOD, function(w)
+		Protocol.u8(w, p.id)
+		Protocol.bool(w, p.god)
+	end)
+end
+
+function Match.notify(self: Match, pid: number, text: string)
+	self:send(
+		pid,
+		Protocol.message(Protocol.SV_MESSAGE, function(w)
+			Protocol.u8(w, 0)
+			Protocol.str(w, text)
+		end)
+	)
+end
+
+-- Players ------------------------------------------------------------------------------------
+
+function Match.teamCounts(self: Match): { [number]: number }
+	local counts = { [0] = 0, [1] = 0 }
+	for _, p in self.players do
+		counts[p.team] += 1
+	end
+	return counts
+end
+
+-- A player joins: they get the welcome, everyone they need to know about, and the block
+-- changes since the map was loaded. They spawn once their client reports its world is ready.
+function Match.join(self: Match, pid: number, name: string, godAllowed: boolean)
+	local counts = self:teamCounts()
+	local team = if counts[1] < counts[0] then 1 else 0
+	local p: Player = {
+		id = pid,
+		name = name,
+		team = team,
+		body = Movement.newBody(0, 0, 0),
+		frame = Protocol.newFrame(),
+		tools = Tools.newState(Tools.RIFLE, Match.DEFAULT_BLOCK_COLOUR),
+		queue = {},
+		nextSeq = nil,
+		ack = nil,
+		tokens = Match.INPUT_BURST,
+		life = "waiting",
+		health = 0,
+		protectedUntil = 0,
+		respawnAt = 0,
+		nextWeapon = Tools.RIFLE,
+		history = {},
+		shownTool = -1,
+		shownColour = -1,
+		gapFilled = 0,
+		godAllowed = godAllowed,
+		god = false,
+		godNotices = {},
+		ready = false,
+	}
+	self.players[pid] = p
+	table.insert(self.order, pid)
+	table.sort(self.order)
+
+	self:send(
+		pid,
+		Protocol.message(Protocol.SV_WELCOME, function(w)
+			Protocol.u8(w, pid)
+			Protocol.u32(w, self.tick)
+			Protocol.bool(w, godAllowed)
+			Protocol.u32(w, self.config.fogColour)
+			Protocol.str(w, self.config.mapName)
+		end)
+	)
+	for _, id in self.order do
+		local other = self.players[id]
+		if id ~= pid then
+			self:send(pid, joinedMessage(other))
+			if other.life == "alive" then
+				self:send(pid, spawnedMessage(other))
+				self:send(pid, heldToolMessage(other))
+			end
+			if other.god then
+				self:send(pid, godMessage(other))
+			end
+		end
+	end
+	self:broadcast(joinedMessage(p))
+
+	local log = {}
+	local world = self.world
+	for key, value in self.changed do
+		local x = key % world.sizeX
+		local y = (key // world.sizeX) % world.sizeY
+		local z = key // (world.sizeX * world.sizeY)
+		table.insert(log, { x, y, z, value })
+	end
+	for _, buf in Protocol.encodeBlocks(Protocol.SV_CHANGE_LOG, log) do
+		self:send(pid, buf)
+	end
+end
+
+function Match.leave(self: Match, pid: number)
+	if not self.players[pid] then
+		return
+	end
+	self.players[pid] = nil
+	table.remove(self.order, table.find(self.order, pid) :: number)
+	self:broadcast(Protocol.message(Protocol.SV_LEFT, function(w)
+		Protocol.u8(w, pid)
+	end))
+end
+
+-- A standing spot on dry ground in column (x, y) (block coordinates), searching outward.
+function Match.dryStandingSpot(self: Match, x: number, y: number): { number }
+	local world = self.world
+	local function top(cx: number, cy: number): number?
+		if cx < 0 or cy < 0 or cx >= world.sizeX or cy >= world.sizeY then
+			return nil
+		end
+		for z = world.sizeZ - 1, 0, -1 do
+			local v = world:get(cx, cy, z)
+			if v ~= Block.AIR then
+				return if Block.isSolid(v) then z else nil
+			end
+		end
+		return nil
+	end
+	for r = 0, math.max(world.sizeX, world.sizeY) do
+		for d = -r, r do
+			for _, c in { { x + d, y - r }, { x + d, y + r }, { x - r, y + d }, { x + r, y + d } } do
+				local z = top(c[1], c[2])
+				if z then
+					return { (c[1] + 0.5) * 0.5, (c[2] + 0.5) * 0.5, (z + 1) * 0.5 + Movement.SKIN }
+				end
+			end
+		end
+	end
+	return { x * 0.5, y * 0.5, world.sizeZ * 0.5 }
+end
+
+-- Where the next player of a team spawns: cycling over points in the map's spawn areas, or
+-- the quarter lines when the map has none.
+function Match.spawnPoint(self: Match, team: number): { number }
+	local n = self.spawnCount[team]
+	self.spawnCount[team] = n + 1
+	local areas = MapPackage.spawnAreas(self.header, team)
+	if #areas > 0 then
+		local area = areas[n % #areas + 1]
+		local min, max = area[1], area[2]
+		-- A 3 × 3 grid of points inside the area.
+		local i, j = (n // #areas) % 3, (n // (#areas * 3)) % 3
+		local x = min[1] + (max[1] - min[1]) * (i + 0.5) / 3
+		local y = min[2] + (max[2] - min[2]) * (j + 0.5) / 3
+		return self:dryStandingSpot(math.floor(x / 0.5), math.floor(y / 0.5))
+	end
+	local x = if team == 0 then self.world.sizeX // 4 else self.world.sizeX * 3 // 4
+	return self:dryStandingSpot(x, self.world.sizeY // 2)
+end
+
+function Match.spawn(self: Match, p: Player)
+	local pos = self:spawnPoint(p.team)
+	p.body = Movement.newBody(pos[1], pos[2], pos[3])
+	p.queue = {}
+	p.history = {}
+	local colour = p.tools.colour
+	p.tools = Tools.newState(p.nextWeapon, colour)
+	p.tools.god = p.god
+	p.life = "alive"
+	p.health = Tools.MAX_HEALTH
+	p.protectedUntil = self.tick + Tools.PROTECTION
+	p.shownTool, p.shownColour = -1, -1
+	self:broadcast(spawnedMessage(p))
+end
+
+-- Damage a player (respects spawn protection and god mode; kills at 0 health).
+function Match.hurt(
+	self: Match,
+	victim: Player,
+	amount: number,
+	attacker: Player?,
+	cause: number,
+	weapon: number,
+	from: { number }?
+)
+	if victim.life ~= "alive" or amount <= 0 then
+		return
+	end
+	if self.tick < victim.protectedUntil then
+		return
+	end
+	if victim.god then
+		if attacker and attacker ~= victim then
+			local last = attacker.godNotices[victim.id]
+			if last == nil or self.tick - last >= Match.GOD_NOTICE_TICKS then
+				attacker.godNotices[victim.id] = self.tick
+				self:notify(attacker.id, `{victim.name} is in god mode`)
+			end
+		end
+		return
+	end
+	amount = math.min(math.floor(amount), victim.health)
+	victim.health -= amount
+	self:send(
+		victim.id,
+		Protocol.message(Protocol.SV_DAMAGED, function(w)
+			Protocol.u8(w, amount)
+			Protocol.u8(w, victim.health)
+			Protocol.bool(w, from ~= nil)
+			if from then
+				Protocol.f32(w, from[1])
+				Protocol.f32(w, from[2])
+				Protocol.f32(w, from[3])
+			end
+		end)
+	)
+	if victim.health <= 0 then
+		self:kill(victim, attacker, cause, weapon)
+	end
+end
+
+function Match.kill(self: Match, victim: Player, killer: Player?, cause: number, weapon: number)
+	victim.life = "dead"
+	victim.health = 0
+	victim.respawnAt = self.tick + Tools.RESPAWN
+	victim.queue = {}
+	victim.body.hang = nil
+	victim.body.climb = nil
+	self:broadcast(Protocol.message(Protocol.SV_KILLED, function(w)
+		Protocol.u8(w, if killer then killer.id else Protocol.NONE)
+		Protocol.u8(w, victim.id)
+		Protocol.u8(w, cause)
+		Protocol.u8(w, weapon)
+	end))
+end
+
+-- Messages from clients --------------------------------------------------------------------
+
+-- Handle one message. Returns false if it was malformed (the caller counts those).
+function Match.receive(self: Match, pid: number, buf: buffer): boolean
+	local p = self.players[pid]
+	if not p then
+		return true
+	end
+	local ok = pcall(function()
+		local r = Protocol.reader(buf)
+		local kind = Protocol.ru8(r)
+		if kind == Protocol.CL_INPUT then
+			local firstSeq, viewTick, frames = Protocol.decodeInput(r)
+			self:queueInputs(p, firstSeq, viewTick, frames)
+		elseif kind == Protocol.CL_WORLD_READY then
+			if p.life == "waiting" and not p.ready then
+				p.ready = true
+				self:spawn(p)
+			end
+		elseif kind == Protocol.CL_CHOOSE_TEAM then
+			self:chooseTeam(p, math.clamp(Protocol.ru8(r), 0, 1))
+		elseif kind == Protocol.CL_CHOOSE_WEAPON then
+			p.nextWeapon = math.clamp(Protocol.ru8(r), 0, 2)
+		elseif kind == Protocol.CL_SET_COLOUR then
+			p.tools.colour = bit32.band(Protocol.ru32(r), 0xFFFFFF)
+		elseif kind == Protocol.CL_PICK_COLOUR then
+			self:pickColour(p)
+		elseif kind == Protocol.CL_GOD_MODE then
+			self:setGod(p, Protocol.rbool(r))
+		elseif kind == Protocol.CL_SAVE_SETTINGS then
+			-- Handled by the Roblox server script (settings storage).
+		else
+			error("unknown message", 0)
+		end
+	end)
+	return ok
+end
+
+function Match.queueInputs(self: Match, p: Player, firstSeq: number, viewTick: number, frames: { Protocol.Frame })
+	if p.life == "waiting" or #frames == 0 then
+		return
+	end
+	if p.nextSeq == nil then
+		p.nextSeq = firstSeq
+	end
+	for i, frame in frames do
+		local seq = firstSeq + i - 1
+		local expected = p.nextSeq :: number
+		if seq > expected then
+			-- Frames before this one were lost: repeat the last input for them, or resync.
+			if seq - expected <= Match.MAX_GAP_FILL then
+				local last = if #p.queue > 0 then p.queue[#p.queue].frame else p.frame
+				for s = expected, seq - 1 do
+					table.insert(p.queue, { seq = s, frame = last, view = viewTick })
+				end
+				p.gapFilled += seq - expected
+			end
+			expected = seq
+		end
+		if seq == expected then
+			table.insert(p.queue, { seq = seq, frame = frame, view = viewTick })
+			p.nextSeq = seq + 1
+		end
+	end
+	while #p.queue > Match.MAX_QUEUE do
+		table.remove(p.queue, 1)
+	end
+end
+
+function Match.chooseTeam(self: Match, p: Player, team: number)
+	if team == p.team then
+		return
+	end
+	if p.life == "alive" then
+		self:kill(p, nil, Protocol.CAUSE_TEAM_CHANGE, 0)
+	end
+	p.team = team
+	self:broadcast(Protocol.message(Protocol.SV_TEAM, function(w)
+		Protocol.u8(w, p.id)
+		Protocol.u8(w, team)
+	end))
+end
+
+function Match.setGod(self: Match, p: Player, on: boolean)
+	if not p.godAllowed then
+		return
+	end
+	p.god = on
+	p.tools.god = on
+	if on then
+		Tools.refill(p.tools)
+		if p.life == "alive" then
+			p.health = Tools.MAX_HEALTH
+		end
+	end
+	self:broadcast(godMessage(p))
+end
+
+-- Simulation -------------------------------------------------------------------------------
+
+function Match.eye(self: Match, p: Player): { number }
+	local x, y, z = Movement.eye(p.body, P)
+	return { x, y, z }
+end
+
+function Match.view(self: Match, p: Player): { number }
+	local dx, dy, dz = Ray.viewDirection(p.frame.move.yaw, p.frame.move.pitch)
+	return { dx, dy, dz }
+end
+
+local function boxAt(x: number, y: number, z: number, crouched: boolean): ({ number }, { number })
+	local h = if crouched then P.crouchedHeight else P.standingHeight
+	return { x - P.halfWidth, y - P.halfWidth, z }, { x + P.halfWidth, y + P.halfWidth, z + h }
+end
+
+-- Where a player stood at `tick` (the newest record at or before it, else the oldest).
+local function pastOf(p: Player, tick: number): Past
+	for i = #p.history, 1, -1 do
+		if p.history[i].tick <= tick then
+			return p.history[i]
+		end
+	end
+	return p.history[1]
+		or { tick = tick, x = p.body.x, y = p.body.y, z = p.body.z, crouched = p.body.crouched, yaw = p.frame.move.yaw }
+end
+
+function Match.rewindTick(self: Match, viewTick: number): number
+	return math.clamp(viewTick, math.max(self.tick - Match.MAX_REWIND, 0), self.tick)
+end
+
+-- Enemy boxes as they were at the (clamped) tick the shooter was seeing.
+function Match.rewoundEnemies(self: Match, shooter: Player, viewTick: number): { Ray.Target<number> }
+	local at = self:rewindTick(viewTick)
+	local targets = {}
+	for _, id in self.order do
+		local p = self.players[id]
+		if id ~= shooter.id and p.life == "alive" and p.team ~= shooter.team then
+			local past = pastOf(p, at)
+			local min, max = boxAt(past.x, past.y, past.z, past.crouched)
+			table.insert(targets, { id = id, min = min, max = max })
+		end
+	end
+	return targets
+end
+
+-- Add block damage. Returns whether the block broke.
+function Match.damageBlock(self: Match, x: number, y: number, z: number, amount: number): boolean
+	local world = self.world
+	if z < World.FLOOR_LAYERS or not world:isSolid(x, y, z) then
+		return false
+	end
+	local key = blockKey(world, x, y, z)
+	local entry = self.blockDamage[key]
+	if entry == nil or self.tick - entry.tick >= Tools.BLOCK_HEAL then
+		entry = { damage = 0, tick = self.tick }
+		self.blockDamage[key] = entry
+	end
+	entry.damage = math.min(entry.damage + amount, Tools.BLOCK_HEALTH)
+	entry.tick = self.tick
+	if entry.damage >= Tools.BLOCK_HEALTH then
+		self.blockDamage[key] = nil
+		return world:removeBlock(x, y, z) == nil
+	end
+	self:broadcast(Protocol.message(Protocol.SV_BLOCK_DAMAGE, function(w)
+		Protocol.u16(w, x)
+		Protocol.u16(w, y)
+		Protocol.u16(w, z)
+		Protocol.u8(w, entry.damage)
+	end))
+	return false
+end
+
+function Match.fire(self: Match, p: Player, seq: number, viewTick: number)
+	p.protectedUntil = 0
+	local spec = Tools.WEAPONS[p.tools.weapon]
+	local eye, view = self:eye(p), self:view(p)
+	local directions = {}
+	for pellet = 0, spec.pellets - 1 do
+		local dir = Tools.pelletDirection(view, spec, p.frame.move.aim, p.body.crouched, p.id, seq, pellet)
+		table.insert(directions, dir)
+		local hit = Ray.firstHit(self.world, eye, dir, Tools.BULLET_RANGE, self:rewoundEnemies(p, viewTick))
+		if hit and hit.target then
+			local victim = self.players[hit.target]
+			local past = pastOf(victim, self:rewindTick(viewTick))
+			local height = if past.crouched then P.crouchedHeight else P.standingHeight
+			local zone = Ray.hitZone({ past.x, past.y, past.z }, height, past.yaw, eye, dir, hit.point :: { number })
+			local cause = if zone == Ray.HEAD then Protocol.CAUSE_HEADSHOT else Protocol.CAUSE_WEAPON
+			self:hurt(victim, spec.damage[zone], p, cause, p.tools.weapon, eye)
+		elseif hit and hit.block then
+			local b = hit.block
+			self:damageBlock(b.x, b.y, b.z, spec.blockDamage)
+		end
+	end
+	local shot = Protocol.message(Protocol.SV_SHOT, function(w)
+		Protocol.u8(w, p.id)
+		Protocol.f32(w, eye[1])
+		Protocol.f32(w, eye[2])
+		Protocol.f32(w, eye[3])
+		Protocol.u8(w, #directions)
+		for _, d in directions do
+			Protocol.f32(w, d[1])
+			Protocol.f32(w, d[2])
+			Protocol.f32(w, d[3])
+		end
+	end)
+	self:broadcast(shot, p.id)
+end
+
+-- Spade, primary: damage the aimed 1 m cube (two hits break it) or hit a player.
+function Match.spadeCube(self: Match, p: Player, viewTick: number)
+	p.protectedUntil = 0
+	local eye, view = self:eye(p), self:view(p)
+	local hit = Ray.firstHit(self.world, eye, view, Tools.SPADE_REACH, self:rewoundEnemies(p, viewTick))
+	if hit and hit.target then
+		self:hurt(self.players[hit.target], Tools.SPADE_PLAYER_DAMAGE, p, Protocol.CAUSE_SPADE, 0, eye)
+	elseif hit and hit.block then
+		local b = hit.block
+		local removed = 0
+		for _, c in Building.alignedCube(b.x, b.y, b.z) do
+			if self:damageBlock(c[1], c[2], c[3], Tools.SPADE_BLOCK_DAMAGE) then
+				removed += 1
+			end
+		end
+		Tools.refundBlocks(p.tools, removed)
+	end
+end
+
+-- Spade, secondary: carve the aimed 0.5 m block in one hit; players block it.
+function Match.spadeCarve(self: Match, p: Player, viewTick: number)
+	p.protectedUntil = 0
+	local eye, view = self:eye(p), self:view(p)
+	local hit = Ray.firstHit(self.world, eye, view, Tools.SPADE_REACH, self:rewoundEnemies(p, viewTick))
+	if hit and hit.block then
+		local b = hit.block
+		if self:damageBlock(b.x, b.y, b.z, Tools.BLOCK_HEALTH) then
+			Tools.refundBlocks(p.tools, 1)
+		end
+	end
+end
+
+function Match.livingBoxes(self: Match): { { number } }
+	local boxes = {}
+	for _, id in self.order do
+		local q = self.players[id]
+		if q.life == "alive" then
+			local min, max = boxAt(q.body.x, q.body.y, q.body.z, q.body.crouched)
+			table.insert(boxes, { min[1], min[2], min[3], max[1], max[2], max[3] })
+		end
+	end
+	return boxes
+end
+
+function Match.place(self: Match, p: Player, fine: boolean)
+	local eye, view = self:eye(p), self:view(p)
+	local hit = Ray.castBlocks(self.world, eye[1], eye[2], eye[3], view[1], view[2], view[3], Tools.BUILD_REACH)
+	if not hit then
+		return
+	end
+	local cells = Building.placementCells(self.world, hit, fine)
+	if Building.refusal(self.world, cells, p.tools.blocks, self:livingBoxes()) then
+		return
+	end
+	for _, c in cells do
+		self.world:placeBlock(c[1], c[2], c[3], p.tools.colour)
+	end
+	if not p.god then
+		p.tools.blocks -= #cells
+	end
+end
+
+function Match.pickColour(self: Match, p: Player)
+	if p.life ~= "alive" then
+		return
+	end
+	local eye, view = self:eye(p), self:view(p)
+	local hit = Ray.castBlocks(self.world, eye[1], eye[2], eye[3], view[1], view[2], view[3], Tools.BUILD_REACH)
+	if hit then
+		local v = self.world:get(hit.x, hit.y, hit.z)
+		p.tools.colour = Block.colourAt(v, hit.x, hit.y, hit.z, self.world.sizeZ)
+	end
+end
+
+function Match.throwGrenade(self: Match, p: Player, action: Tools.Action)
+	p.protectedUntil = 0
+	local eye = self:eye(p)
+	local pos, vel
+	if action.dropped then
+		pos = { p.body.x, p.body.y, p.body.z + 0.3 }
+		vel = { 0, 0, 0 }
+	else
+		pos = eye
+		vel = if action.fuse == 0
+			then { 0, 0, 0 }
+			else Grenade.throwVelocity(self:view(p), { p.body.vx, p.body.vy, p.body.vz }, Tools.GRENADE_SPEED)
+	end
+	local g = Grenade.new(self.nextGrenadeId, p.id, p.team, pos, vel, action.fuse or 0)
+	self.nextGrenadeId = self.nextGrenadeId % 65535 + 1
+	if g.fuse <= 0 then
+		self:explode(g)
+		return
+	end
+	table.insert(self.grenades, g)
+	self:broadcast(Protocol.message(Protocol.SV_GRENADE, function(w)
+		Protocol.u16(w, g.id)
+		Protocol.u8(w, g.owner)
+		Protocol.u8(w, g.team)
+		Protocol.f64(w, g.x)
+		Protocol.f64(w, g.y)
+		Protocol.f64(w, g.z)
+		Protocol.f64(w, g.vx)
+		Protocol.f64(w, g.vy)
+		Protocol.f64(w, g.vz)
+		Protocol.u16(w, g.fuse)
+	end))
+end
+
+function Match.explode(self: Match, g: Grenade.Grenade)
+	self:broadcast(Protocol.message(Protocol.SV_EXPLOSION, function(w)
+		Protocol.u16(w, g.id)
+		Protocol.f64(w, g.x)
+		Protocol.f64(w, g.y)
+		Protocol.f64(w, g.z)
+	end))
+	local thrower = self.players[g.owner]
+	for _, id in table.clone(self.order) do
+		local victim = self.players[id]
+		if victim and victim.life == "alive" and (victim.team ~= g.team or id == g.owner) then
+			local damage = Grenade.damageAt(self.world, g, self:eye(victim))
+			if damage > 0 then
+				self:hurt(victim, damage, thrower, Protocol.CAUSE_GRENADE, 0, { g.x, g.y, g.z })
+			end
+		end
+	end
+	for _, c in Building.craterBlocks(g.x, g.y, g.z) do
+		if c[3] >= World.FLOOR_LAYERS and self.world:isSolid(c[1], c[2], c[3]) then
+			self.world:removeBlock(c[1], c[2], c[3])
+			self.blockDamage[blockKey(self.world, c[1], c[2], c[3])] = nil
+		end
+	end
+end
+
+function Match.act(self: Match, p: Player, seq: number, viewTick: number, action: Tools.Action)
+	if action.kind == "fire" then
+		self:fire(p, seq, viewTick)
+	elseif action.kind == "spadeCube" then
+		self:spadeCube(p, viewTick)
+	elseif action.kind == "spadeCarve" then
+		self:spadeCarve(p, viewTick)
+	elseif action.kind == "place" then
+		self:place(p, action.fine == true)
+	elseif action.kind == "grenade" then
+		self:throwGrenade(p, action)
+	end
+end
+
+function Match.simulate(self: Match)
+	for _, id in table.clone(self.order) do
+		local p = self.players[id]
+		if not p or p.life == "waiting" then
+			continue
+		end
+		p.tokens = math.min(p.tokens + 1, Match.INPUT_BURST)
+		local done = 0
+		while done < Match.MAX_INPUTS_PER_TICK and p.tokens >= 1 and #p.queue > 0 do
+			local q = table.remove(p.queue, 1) :: Queued
+			p.tokens -= 1
+			p.ack = q.seq
+			done += 1
+			if p.life ~= "alive" then
+				continue
+			end
+			p.frame = q.frame
+			local events, action = PlayerSim.step(self.world, p.body, p.tools, q.frame, q.seq)
+			local landing = events.landing
+			if landing and landing.fallDamage >= 1 then
+				self:hurt(p, math.min(math.floor(landing.fallDamage), 255), nil, Protocol.CAUSE_FALL, 0, nil)
+			end
+			if action and p.life == "alive" then
+				self:act(p, q.seq, q.view, action)
+			end
+		end
+	end
+end
+
+function Match.stepGrenades(self: Match)
+	local live = {}
+	for _, g in self.grenades do
+		g.fuse -= 1
+		if g.fuse <= 0 then
+			self:explode(g)
+		else
+			Grenade.step(self.world, g, TICK)
+			table.insert(live, g)
+		end
+	end
+	self.grenades = live
+end
+
+function Match.recordHistory(self: Match)
+	for _, id in self.order do
+		local p = self.players[id]
+		if p.life == "alive" then
+			if #p.history == Match.HISTORY_TICKS then
+				table.remove(p.history, 1)
+			end
+			table.insert(p.history, {
+				tick = self.tick,
+				x = p.body.x,
+				y = p.body.y,
+				z = p.body.z,
+				crouched = p.body.crouched,
+				yaw = p.frame.move.yaw,
+			})
+		end
+	end
+end
+
+function Match.snapshot(self: Match, p: Player): Protocol.Snapshot
+	local m, t, b = p.frame.move, p.frame.tools, p.body
+	local moving = math.abs(b.vx) + math.abs(b.vy) > 0.5
+	local flags = (if b.crouched then Protocol.P_CROUCHED else 0)
+		+ (if b.grounded then Protocol.P_GROUNDED else 0)
+		+ (if m.sprint and moving and not b.crouched then Protocol.P_SPRINT else 0)
+		+ (if m.aim then Protocol.P_AIM else 0)
+		+ (if b.hang then Protocol.P_HANG else 0)
+		+ (if b.climb then Protocol.P_CLIMB else 0)
+		+ (if PlayerSim.swimming(self.world, b) then Protocol.P_SWIM else 0)
+		+ (if t.primary then Protocol.P_PRIMARY else 0)
+		+ (if t.secondary then Protocol.P_SECONDARY else 0)
+		+ (if p.god then Protocol.P_GOD else 0)
+	return {
+		id = p.id,
+		x = b.x,
+		y = b.y,
+		z = b.z,
+		yaw = m.yaw,
+		pitch = m.pitch,
+		vx = b.vx,
+		vy = b.vy,
+		vz = b.vz,
+		flags = flags,
+		tool = p.tools.tool,
+	}
+end
+
+function Match.sendStates(self: Match)
+	-- Tool and colour changes are announced reliably.
+	for _, id in self.order do
+		local p = self.players[id]
+		if p.life == "alive" and (p.tools.tool ~= p.shownTool or p.tools.colour ~= p.shownColour) then
+			p.shownTool, p.shownColour = p.tools.tool, p.tools.colour
+			self:broadcast(heldToolMessage(p))
+		end
+	end
+	if self.tick % Match.STATE_EVERY ~= 0 then
+		return
+	end
+	local living = {}
+	for _, id in self.order do
+		local p = self.players[id]
+		if p.life == "alive" then
+			table.insert(living, p)
+		end
+	end
+	for _, id in self.order do
+		local me = self.players[id]
+		if me.life == "waiting" then
+			continue
+		end
+		if me.ack then
+			self.out.state(
+				id,
+				Protocol.encodeState({
+					ack = me.ack,
+					tick = self.tick,
+					health = me.health,
+					body = me.body,
+					tools = me.tools,
+				})
+			)
+		end
+		-- Fog of war: enemies further than 136 m are not sent; teammates always are.
+		local list = {}
+		for _, other in living do
+			if other ~= me then
+				local dx, dy, dz = other.body.x - me.body.x, other.body.y - me.body.y, other.body.z - me.body.z
+				local far = dx * dx + dy * dy + dz * dz > Match.FOG_OF_WAR * Match.FOG_OF_WAR
+				if other.team == me.team or not far then
+					table.insert(list, self:snapshot(other))
+				end
+			end
+		end
+		for _, buf in Protocol.encodePlayers(self.tick, list) do
+			self.out.state(id, buf)
+		end
+	end
+end
+
+function Match.flushBlocks(self: Match)
+	if #self.pendingBlocks == 0 then
+		return
+	end
+	local pending = self.pendingBlocks
+	self.pendingBlocks = {}
+	for _, buf in Protocol.encodeBlocks(Protocol.SV_BLOCKS, pending) do
+		self:broadcast(buf)
+	end
+end
+
+function Match.respawnDue(self: Match)
+	for _, id in table.clone(self.order) do
+		local p = self.players[id]
+		if p and p.life == "dead" and self.tick >= p.respawnAt then
+			self:spawn(p)
+		end
+	end
+end
+
+-- Advance the match by one 1/60 s tick.
+function Match.step(self: Match)
+	self.tick += 1
+	self:respawnDue()
+	self:simulate()
+	self:stepGrenades()
+	self:recordHistory()
+	self:flushBlocks()
+	self:sendStates()
+	if self.tick % 60 == 0 then
+		for key, entry in self.blockDamage do
+			if self.tick - entry.tick >= Tools.BLOCK_HEAL then
+				self.blockDamage[key] = nil
+			end
+		end
+	end
+end
+
+-- Change the fog colour for everyone.
+function Match.setFog(self: Match, rgb: number)
+	self.config.fogColour = rgb
+	self:broadcast(Protocol.message(Protocol.SV_FOG, function(w)
+		Protocol.u32(w, rgb)
+	end))
+end
+
+return Match

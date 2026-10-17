@@ -315,7 +315,7 @@ local function tryStep(
 	crouched: boolean,
 	p: Params
 ): (Box?, number)
-	local heights = if crouched then { p.smallStep } else { p.smallStep, p.climbStep }
+	local heights: { number } = if crouched then { p.smallStep } else { p.smallStep, p.climbStep }
 	for _, height in heights do
 		local raised = shifted(b, 3, height)
 		if not collides(world, raised) then

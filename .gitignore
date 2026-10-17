@@ -7,3 +7,6 @@
 sourcemap.json
 /maps/*
 !/maps/testbed/
+
+# luau-lsp Roblox definitions (downloaded by scripts/check.sh)
+/.tools/

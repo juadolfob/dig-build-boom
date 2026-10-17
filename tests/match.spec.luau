@@ -1,0 +1,285 @@
+--!strict
+-- End to end: a Match with simulated clients (see tests/lib/harness.luau).
+
+local Block = require("../src/shared/Block")
+local Protocol = require("../src/shared/Protocol")
+local Tools = require("../src/shared/Tools")
+local Harness = require("./lib/harness")
+local check = require("./lib/check")
+
+local function server(h: Harness.Harness, id: number): any
+	return h.match.players[id]
+end
+
+return function(test)
+	test("join, load the world, spawn on balanced teams", function()
+		local h = Harness.new()
+		local a, b = h:duel()
+		check.eq(a.session.myId, 1)
+		check.eq(b.session.myId, 2)
+		check.eq(a.session.life, "alive")
+		check.eq(b.session.life, "alive")
+		check.eq(server(h, 1).team, 0)
+		check.eq(server(h, 2).team, 1)
+		check.eq(a.session.remotes[2].name, "Bob")
+	end)
+
+	test("not spawned before the world is ready", function()
+		local h = Harness.new()
+		local a = h:join(1, "Alice")
+		h:run(1)
+		check.eq(server(h, 1).life, "waiting")
+		h:load(a)
+		h:run(0.2)
+		check.eq(server(h, 1).life, "alive")
+	end)
+
+	test("prediction matches the server: no correction while walking", function()
+		local h = Harness.new(4)
+		local a = h:duel()
+		a.frame.move.forward = true
+		a.frame.move.yaw = math.pi / 2
+		local worst = 0
+		for _ = 1, 150 do
+			h:step()
+			worst = math.max(worst, a.session.lastCorrection)
+		end
+		check.eq(worst, 0, "prediction never corrected")
+		check.truthy(server(h, 1).body.y > 70, "walked")
+	end)
+
+	test("lost input messages are covered by the redundant frames", function()
+		local h = Harness.new(3)
+		local a = h:duel()
+		a.dropInput = function(n)
+			return n % 3 == 0
+		end
+		a.frame.move.forward = true
+		h:run(2)
+		a.frame.move.forward = false
+		h:run(0.5)
+		local s = server(h, 1)
+		check.eq(s.gapFilled, 0, "no frame was lost")
+		check.eq(a.session.lastCorrection, 0)
+		check.truthy(s.ack > 150, "frames applied")
+	end)
+
+	test("shooting an enemy to death; respawn 5 s later", function()
+		local h = Harness.new(3)
+		local a, b = h:duel()
+		h:run(2.1) -- spawn protection
+		local killed = h:runUntil(10, function()
+			Harness.aim(a, { b.session.body.x, b.session.body.y, b.session.body.z + 2.4 })
+			a.frame.tools.tool = Tools.GUN
+			a.frame.tools.primary = true
+			return b.session.life == "dead"
+		end)
+		check.truthy(killed, "target died")
+		a.frame.tools.primary = false
+		local feed = a.session.killFeed[#a.session.killFeed]
+		check.eq(feed.killer, 1)
+		check.eq(feed.victim, 2)
+		check.eq(feed.cause, Protocol.CAUSE_HEADSHOT)
+		h:run(4.5)
+		check.eq(b.session.life, "dead", "still dead at 4.5 s")
+		h:run(0.7)
+		check.eq(b.session.life, "alive", "respawned at 5 s")
+		check.eq(b.session.health, 100)
+	end)
+
+	test("spawn protection blocks damage for 2 s", function()
+		local h = Harness.new(3)
+		local a, b = h:duel()
+		Harness.aim(a, { b.session.body.x, b.session.body.y, b.session.body.z + 1.5 })
+		a.frame.tools.primary = true
+		h:run(0.4)
+		a.frame.tools.primary = false
+		check.eq(server(h, 2).health, 100)
+	end)
+
+	test("spade: one hit kills; left breaks a 1 m block in two hits; right carves 0.5 m", function()
+		local h = Harness.new(3, function(w)
+			for x = 50, 51 do
+				for y = 120, 125 do
+					for z = 4, 9 do
+						w:setRaw(x, y, z, Block.solid(0x808080)) -- wall at x = 25 m
+					end
+				end
+			end
+		end)
+		local a, b = h:duel()
+		h:run(2.1)
+		-- Walk Bob next to Alice and hit him.
+		local bob = server(h, 2)
+		bob.body.x, bob.body.y = server(h, 1).body.x + 1.5, server(h, 1).body.y
+		h:run(0.1)
+		Harness.aim(a, { bob.body.x, bob.body.y, bob.body.z + 1.5 })
+		a.frame.tools.tool = Tools.SPADE
+		h:run(0.6)
+		a.frame.tools.primary = true
+		local dead = h:runUntil(1, function()
+			return server(h, 2).life == "dead"
+		end)
+		a.frame.tools.primary = false
+		check.truthy(dead, "spade kill")
+		h:run(0.1)
+		local feed = a.session.killFeed[#a.session.killFeed]
+		check.eq(feed.cause, Protocol.CAUSE_SPADE)
+
+		-- Move Alice in front of the wall and dig.
+		local alice = server(h, 1)
+		alice.body.x, alice.body.y = 22.5, 61.5
+		h:run(0.2)
+		local stockBefore = alice.tools.blocks
+		alice.tools.blocks = 400
+		a.session.tools.blocks = 400
+		Harness.aim(a, { 25.25, 61.25, 2.25 + 2.0 })
+		a.frame.tools.primary = true
+		h:run(0.25)
+		a.frame.tools.primary = false
+		h:run(0.3)
+		check.eq(h.world:get(50, 122, 8), Block.AIR, "the 1 m cube is gone after two hits")
+		check.eq(alice.tools.blocks, 408, "refunded one 1 m block")
+		check.truthy(stockBefore >= 0)
+
+		-- Carve a block below the new hole (the ray would go through the hole otherwise).
+		Harness.aim(a, { 25.25, 61.25, 3.25 })
+		h:run(0.1)
+		a.frame.tools.secondary = true
+		h:run(0.05)
+		a.frame.tools.secondary = false
+		h:run(0.3)
+		check.eq(alice.tools.blocks, 409, "carved one 0.5 m block")
+		check.eq(h.world:get(50, 122, 6), Block.AIR, "the aimed 0.5 m block")
+		check.eq(h.world:get(50, 122, 7), Block.solid(0x808080), "its cell neighbour stays")
+	end)
+
+	test("building: a 1 m block costs one block, a 0.5 m block one unit", function()
+		local h = Harness.new(3)
+		local a = h:duel()
+		local alice = server(h, 1)
+		a.frame.tools.tool = Tools.BLOCK
+		h:run(0.6)
+		-- Aim at the ground 3 m ahead.
+		Harness.aim(a, { alice.body.x + 3.25, alice.body.y + 0.25, 2.0 })
+		a.frame.tools.primary = true
+		h:run(0.05)
+		a.frame.tools.primary = false
+		h:run(0.6)
+		check.eq(alice.tools.blocks, 512 - 8)
+		local blocks = Tools.blockCount(a.session.tools.blocks)
+		check.eq(blocks, 63)
+		a.frame.tools.fine = true
+		a.frame.tools.primary = true
+		h:run(0.05)
+		a.frame.tools.primary = false
+		a.frame.tools.fine = false
+		h:run(0.6)
+		check.eq(alice.tools.blocks, 512 - 9)
+	end)
+
+	test("grenade: thrown, explodes after the fuse, kills a nearby enemy, leaves a crater", function()
+		local h = Harness.new(3)
+		local a, b = h:duel()
+		h:run(2.1)
+		local bob = server(h, 2)
+		local alice = server(h, 1)
+		-- Throw at the ground next to Bob: aim low, short fuse by cooking 2 s.
+		bob.body.x, bob.body.y = alice.body.x + 6, alice.body.y
+		h:run(0.1)
+		Harness.aim(a, { bob.body.x - 1, bob.body.y, 1.0 })
+		a.frame.tools.tool = Tools.GRENADE
+		h:run(0.6)
+		a.frame.tools.primary = true
+		h:run(2.0)
+		a.frame.tools.primary = false
+		local died = h:runUntil(2, function()
+			return bob.life == "dead"
+		end)
+		check.truthy(died, "enemy killed by the grenade")
+		h:run(0.1)
+		check.eq(a.session.killFeed[#a.session.killFeed].cause, Protocol.CAUSE_GRENADE)
+		check.eq(alice.tools.grenades, 2)
+		local explosion = a.session.explosions[#a.session.explosions]
+		check.truthy(explosion, "everyone sees the explosion")
+		local holes = 0
+		for x = 0, 255 do
+			if h.world:get(x, 122, 3) == Block.AIR then
+				holes += 1
+			end
+		end
+		check.truthy(holes > 0, "crater in the ground")
+	end)
+
+	test("god mode: immune, endless stock, attacker told; not for regular players", function()
+		local h = Harness.new(3)
+		local a = h:join(1, "Dev", true)
+		local b = h:join(2, "Player", false)
+		h:run(0.2)
+		h:load(a)
+		h:load(b)
+		h:run(2.5)
+		a.session:setGod(true)
+		b.session:setGod(true)
+		h:run(0.2)
+		check.truthy(server(h, 1).god)
+		check.falsy(server(h, 2).god, "not allowed")
+		check.truthy(b.session.remotes[1].god, "others see the tag")
+		Harness.aim(b, { a.session.body.x, a.session.body.y, a.session.body.z + 2.4 })
+		b.frame.tools.primary = true
+		h:run(2)
+		b.frame.tools.primary = false
+		check.eq(server(h, 1).health, 100)
+		check.truthy(#b.session.messages >= 1 and #b.session.messages <= 2, "told once per 2 s")
+		a.frame.tools.tool = Tools.BLOCK
+		h:run(0.6)
+		check.eq(server(h, 1).tools.blocks, 512)
+	end)
+
+	test("fog of war: distant enemies aren't sent, teammates are", function()
+		local h = Harness.new(2)
+		local a = h:join(1, "A")
+		local b = h:join(2, "B")
+		local c = h:join(3, "C")
+		h:run(0.2)
+		h:load(a)
+		h:load(b)
+		h:load(c)
+		h:run(0.5)
+		-- Move B (green) far away from A (blue); C is A's teammate, also far.
+		server(h, 2).body.x, server(h, 2).body.y = 127, 127
+		server(h, 3).team = 0
+		server(h, 3).body.x, server(h, 3).body.y = 127, 1
+		server(h, 1).body.x, server(h, 1).body.y = 1, 1
+		h:run(0.1)
+		a.session.remotes[2].snapshots = {}
+		a.session.remotes[3].snapshots = {}
+		h:run(0.5)
+		check.eq(#a.session.remotes[2].snapshots, 0, "enemy 179 m away")
+		check.truthy(#a.session.remotes[3].snapshots > 0, "teammate always sent")
+	end)
+
+	test("late joiner gets every block change made before joining", function()
+		local h = Harness.new(2)
+		local a = h:duel()
+		h.match.world:placeBlock(30, 30, 10, 0xABCDEF)
+		h.match.world:removeBlock(31, 31, 3)
+		h:run(0.2)
+		local c = h:join(3, "Late")
+		h:run(0.2)
+		h:load(c)
+		check.eq(c.world:get(30, 30, 10), Block.solid(0xABCDEF))
+		check.eq(c.world:get(31, 31, 3), Block.AIR)
+		check.eq(a.world:get(30, 30, 10), Block.solid(0xABCDEF), "existing players got it live")
+	end)
+
+	test("changing team kills and switches", function()
+		local h = Harness.new(2)
+		local a = h:duel()
+		a.session:chooseTeam(1)
+		h:run(0.2)
+		check.eq(server(h, 1).team, 1)
+		check.eq(a.session.life, "dead")
+		check.eq(a.session.killFeed[#a.session.killFeed].cause, Protocol.CAUSE_TEAM_CHANGE)
+	end)
+end
