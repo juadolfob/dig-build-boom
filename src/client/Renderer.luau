@@ -143,11 +143,14 @@ local function newMesh(quads: Mesher.Quads, first: number, last: number): Editab
 		em:SetFaceColors(f2, { colours[a], colours[c], colours[d] })
 	end
 	-- Anchor the bounding box to the whole chunk so the part's centre is the chunk's centre.
+	-- (The zero-area triangle is optional: if Roblox rejects it, the vertices alone may do.)
 	local s = CHUNK
 	local lo = em:AddVertex(Vector3.new(-s, -s, -s))
 	local hi = em:AddVertex(Vector3.new(s, s, s))
 	local mid = em:AddVertex(Vector3.new(0, 0, 0))
-	em:AddTriangle(lo, mid, hi)
+	pcall(function()
+		em:AddTriangle(lo, mid, hi)
+	end)
 	return em
 end
 
