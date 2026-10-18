@@ -39,6 +39,9 @@ type ChunkState = {
 	built: number,
 	queued: boolean,
 	building: boolean,
+	-- After a failed build, don't retry before this time (os.clock()).
+	retryAt: number,
+	triangles: number,
 }
 
 export type Renderer = typeof(setmetatable(
@@ -52,6 +55,7 @@ export type Renderer = typeof(setmetatable(
 		damagedCells: { [number]: boolean },
 		lastCentre: { number },
 		failures: number,
+		lastError: string?,
 		triangles: number,
 	},
 	Renderer
@@ -71,6 +75,7 @@ function Renderer.new(world: World.World, damage: (x: number, y: number, z: numb
 		damagedCells = {},
 		lastCentre = { math.huge, math.huge },
 		failures = 0,
+		lastError = nil,
 		triangles = 0,
 	}, Renderer)
 end
@@ -142,39 +147,65 @@ local function newMesh(quads: Mesher.Quads, first: number, last: number): Editab
 		local f2 = em:AddTriangle(ids[a], ids[c], ids[d])
 		em:SetFaceColors(f2, { colours[a], colours[c], colours[d] })
 	end
-	-- Anchor the bounding box to the whole chunk so the part's centre is the chunk's centre.
-	-- (The zero-area triangle is optional: if Roblox rejects it, the vertices alone may do.)
-	local s = CHUNK
-	local lo = em:AddVertex(Vector3.new(-s, -s, -s))
-	local hi = em:AddVertex(Vector3.new(s, s, s))
-	local mid = em:AddVertex(Vector3.new(0, 0, 0))
-	pcall(function()
-		em:AddTriangle(lo, mid, hi)
-	end)
+	-- Pin the bounding box to the whole chunk: two tiny (invisible) triangles at opposite
+	-- corners. Roblox culls a part by its bounding box, so a box smaller than the drawn
+	-- geometry makes whole chunks vanish at some view angles; and if the mesh is centred on
+	-- its box, a symmetric box keeps the part's centre at the chunk's centre.
+	local s, e = CHUNK, 0.002
+	for _, sign in { -1, 1 } do
+		local c = sign * s
+		local a = em:AddVertex(Vector3.new(c, c, c))
+		local b = em:AddVertex(Vector3.new(c - sign * e, c, c))
+		local d = em:AddVertex(Vector3.new(c, c - sign * e, c))
+		em:AddTriangle(a, b, d)
+	end
 	return em
 end
 
--- Turn quads into one or more mesh parts (each under the triangle limit).
-local function makeParts(quads: Mesher.Quads, transparency: number): ({ MeshPart }, { EditableMesh })
-	local parts, meshes = {}, {}
+-- Options for CreateMeshPartAsync: precise render fidelity (no automatic level of detail)
+-- when this Roblox version accepts it.
+local partOptions: { [string]: any }? = nil
+
+local function createPart(em: EditableMesh): MeshPart
+	local content = Content.fromObject(em)
+	if partOptions == nil then
+		local precise = { CollisionFidelity = Enum.CollisionFidelity.Box, RenderFidelity = Enum.RenderFidelity.Precise }
+		local ok, part = pcall(function()
+			return AssetService:CreateMeshPartAsync(content, precise)
+		end)
+		if ok then
+			partOptions = precise
+			return part
+		end
+		partOptions = { CollisionFidelity = Enum.CollisionFidelity.Box }
+	end
+	return AssetService:CreateMeshPartAsync(content, partOptions)
+end
+
+-- Turn quads into one or more mesh parts (each under the triangle limit). Returns nil and the
+-- error if any of them could not be made (nothing is left behind in that case).
+local function makeParts(quads: Mesher.Quads, transparency: number): ({ MeshPart }?, { EditableMesh }?, string?)
+	local parts: { MeshPart }, meshes: { EditableMesh } = {}, {}
+	local function fail(err: string): (nil, nil, string)
+		for _, p in parts do
+			p:Destroy()
+		end
+		for _, m in meshes do
+			m:Destroy()
+		end
+		return nil, nil, err
+	end
 	local first = 1
 	while first <= quads.count do
 		local last = math.min(first + Renderer.MAX_QUADS - 1, quads.count)
 		local ok, em = pcall(newMesh, quads, first, last)
 		if not ok then
-			warn("could not create a world mesh: " .. tostring(em))
-			break
+			return fail("mesh: " .. tostring(em))
 		end
-		local okPart, part = pcall(function()
-			return AssetService:CreateMeshPartAsync(
-				Content.fromObject(em),
-				{ CollisionFidelity = Enum.CollisionFidelity.Box }
-			)
-		end)
+		table.insert(meshes, em :: EditableMesh)
+		local okPart, part = pcall(createPart, em :: EditableMesh)
 		if not okPart then
-			warn("could not create a world mesh part: " .. tostring(part))
-			em:Destroy()
-			break
+			return fail("mesh part: " .. tostring(part))
 		end
 		local mp = part :: MeshPart
 		mp.Anchored = true
@@ -186,13 +217,14 @@ local function makeParts(quads: Mesher.Quads, transparency: number): ({ MeshPart
 		mp.Color = Color3.new(1, 1, 1)
 		mp.Transparency = transparency
 		table.insert(parts, mp)
-		table.insert(meshes, em :: EditableMesh)
 		first = last + 1
 	end
-	return parts, meshes
+	return parts, meshes, nil
 end
 
-local function clearChunk(c: ChunkState)
+local function clearChunk(self: Renderer, c: ChunkState)
+	self.triangles -= c.triangles
+	c.triangles = 0
 	for _, part in c.parts do
 		part:Destroy()
 	end
@@ -212,14 +244,38 @@ function Renderer.buildChunk(self: Renderer, c: ChunkState)
 	self.inFlight += 1
 	c.building = true
 	task.spawn(function()
-		local parts, meshes = makeParts(data.opaque, 0)
-		local wParts, wMeshes = makeParts(data.water, Renderer.WATER_TRANSPARENCY)
-		for i, p in wParts do
-			table.insert(parts, p)
-			table.insert(meshes, wMeshes[i])
+		local parts, meshes, err = makeParts(data.opaque, 0)
+		if parts and meshes then
+			local wParts, wMeshes, wErr = makeParts(data.water, Renderer.WATER_TRANSPARENCY)
+			if wParts and wMeshes then
+				for i, p in wParts do
+					table.insert(parts, p)
+					table.insert(meshes, wMeshes[i])
+				end
+			else
+				for _, p in parts do
+					p:Destroy()
+				end
+				for _, m in meshes do
+					m:Destroy()
+				end
+				parts, meshes, err = nil, nil, wErr
+			end
 		end
 		self.inFlight -= 1
 		c.building = false
+		if not parts or not meshes then
+			-- Keep the old mesh on screen and try again shortly.
+			self.failures += 1
+			self.lastError = err
+			warn(`could not build chunk {c.cx},{c.cy},{c.cz}: {err}`)
+			c.retryAt = os.clock() + 1 + math.random()
+			if self.chunks[c.key] == c and not c.queued then
+				c.queued = true
+				table.insert(self.queue, c)
+			end
+			return
+		end
 		if self.chunks[c.key] ~= c then
 			-- Unloaded meanwhile.
 			for _, p in parts do
@@ -235,10 +291,11 @@ function Renderer.buildChunk(self: Renderer, c: ChunkState)
 			p.CFrame = centre
 			p.Parent = self.folder
 		end
-		clearChunk(c)
+		clearChunk(self, c)
 		c.parts, c.meshes = parts, meshes
 		c.built = version
-		self.triangles += (data.opaque.count + data.water.count) * 2
+		c.triangles = (data.opaque.count + data.water.count) * 2
+		self.triangles += c.triangles
 		-- Changed again while building: queue another pass.
 		if c.built < c.version and not c.queued then
 			c.queued = true
@@ -276,6 +333,8 @@ function Renderer.update(self: Renderer, camX: number, camY: number)
 								built = 0,
 								queued = true,
 								building = false,
+								retryAt = 0,
+								triangles = 0,
 							}
 							self.chunks[key] = c
 							table.insert(self.queue, c)
@@ -286,7 +345,7 @@ function Renderer.update(self: Renderer, camX: number, camY: number)
 		end
 		for key, c in self.chunks do
 			if not wanted[key] then
-				clearChunk(c)
+				clearChunk(self, c)
 				self.chunks[key] = nil
 			end
 		end
@@ -299,18 +358,27 @@ function Renderer.update(self: Renderer, camX: number, camY: number)
 	end
 
 	local started = os.clock()
+	local deferred = {}
 	while #self.queue > 0 and self.inFlight < Renderer.MAX_IN_FLIGHT and os.clock() - started < Renderer.BUDGET do
 		local c = table.remove(self.queue, 1) :: ChunkState
+		if c.retryAt > started then
+			-- Failed recently; keep it queued for later.
+			table.insert(deferred, c)
+			continue
+		end
 		c.queued = false
 		if self.chunks[c.key] == c and c.built < c.version and not c.building then
 			self:buildChunk(c)
 		end
 	end
+	for _, c in deferred do
+		table.insert(self.queue, c)
+	end
 end
 
 function Renderer.destroy(self: Renderer)
 	for _, c in self.chunks do
-		clearChunk(c)
+		clearChunk(self, c)
 	end
 	self.folder:Destroy()
 end

@@ -303,10 +303,11 @@ function Hud.new(settings: Settings.Data, actions: Actions): Hud
 	end
 
 	-- Game menu (F1 or ☰).
-	local menuButton = button(gui, "☰")
+	-- (The pixel font has no ☰ glyph.)
+	local menuButton = button(gui, "MENU")
 	menuButton.Position = UDim2.fromOffset(16, 220)
-	menuButton.Size = UDim2.fromOffset(40, 40)
-	menuButton.TextSize = 28
+	menuButton.Size = UDim2.fromOffset(64, 32)
+	menuButton.TextSize = 16
 	local menu = panel(gui, UDim2.fromOffset(560, 600))
 	local menuTitle = label(menu, "WebSpades", 32, WHITE)
 	menuTitle.Size = UDim2.new(1, 0, 0, 50)

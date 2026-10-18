@@ -481,13 +481,15 @@ local function frame(dt: number)
 		local loaded, queued = renderer:chunkCount()
 		local ping = (Players.LocalPlayer :: Player):GetNetworkPing() * 1000
 		debugText = string.format(
-			"%d fps  ping %d ms\nchunks %d (+%d queued, %d building)  tris %dk\nworld %.1f MB, %d split cells\npos %.2f %.2f %.2f  correction %.3f m\nseq %d  pending %d",
+			"%d fps  ping %d ms\nchunks %d (+%d queued, %d building)  tris %dk\nmesh failures %d %s\nworld %.1f MB, %d split cells\npos %.2f %.2f %.2f  correction %.3f m\nseq %d  pending %d",
 			math.floor(fps + 0.5),
 			math.floor(ping + 0.5),
 			loaded,
 			queued,
 			renderer.inFlight,
 			renderer.triangles // 1000,
+			renderer.failures,
+			renderer.lastError or "",
 			world:memoryBytes() / 1e6,
 			world:splitCount(),
 			session.body.x,
