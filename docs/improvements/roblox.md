@@ -3,9 +3,13 @@
 Collected while building the Roblox version (`pivot-to-roblox` and the three changes on top of it). The other files in this folder were written for the Rust prototype; their ideas still apply where noted.
 
 ## Measure first (needs Studio)
-- **EditableMesh client memory budget is undocumented.** Measure on the testbed and on an imported classic map (Mesa: about 77 000 quads within 72 m of the centre). If meshes fail on some devices, lower `Renderer.VIEW_DISTANCE` per device and show it in the debug overlay. Files: `src/client/Renderer.luau`.
-- **Mesh creation cost.** Each quad takes about 10 API calls (AddVertex, AddColor, AddTriangle, SetFaceColors). If chunk builds are slow:
-  - cache colour IDs per colour;
+- **EditableMesh client memory budget is undocumented.** Measured in a Studio playtest with `scripts/mesh-probe` (Studio 0.743):
+  - a client may hold only **8 dynamic meshes**, whether empty or at the 19 800-triangle maximum;
+  - **fixed-size copies** (`CreateEditableMeshAsync(Content.fromObject(mesh), { FixedSize = true })`) are charged by size: 100 copies of 500 triangles fit (the probe's cap), but only 3 of 19 800 triangles with 4 unshared vertices per quad;
+  - a MeshPart goes blank once its editable mesh is destroyed, so each shown chunk keeps one.
+
+  The renderer therefore builds each mesh dynamic, keeps a fixed-size copy, shares vertices and colours, and shrinks the view distance when the budget is full (shown in the F3 overlay). Still to measure: how far the testbed and an imported classic map (Mesa: about 77 000 quads within 72 m of the centre) get, and the budget on phones. If classic maps don't fit at 128 m, merge neighbouring faces with equal corner colours (below). Files: `src/client/Renderer.luau`.
+- **Mesh creation cost.** Each quad takes about 10 API calls (AddTriangle, SetFaceColors, SetFaceNormals, SetFaceUVs, plus shared AddVertex/AddColor). If chunk builds are slow:
   - merge neighbouring faces whose four corner colours are equal;
   - move face generation (`Shared.Mesher`) into Parallel Luau actors.
 - **Lighting look.** Vertex colours are multiplied by Roblox's lighting. Check that the flat Lighting setup in `default.project.json` shows colours as baked. If the `Voxel` technology is retired, switch to whatever keeps flat ambient.

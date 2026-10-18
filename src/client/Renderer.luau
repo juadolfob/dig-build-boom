@@ -2,6 +2,13 @@
 -- Draws the world as editable-mesh chunks (see `client/rendering` and the `pivot-to-roblox`
 -- design): 16 m chunks within the view distance, rebuilt nearest-first under a per-frame time
 -- budget, with BetterSpades shading baked into vertex colours by the shared mesher.
+--
+-- Mesh memory (measured in Studio with `scripts/mesh-probe`): a client may hold only 8 dynamic
+-- editable meshes whatever their size, while fixed-size ones are charged by size. So each mesh
+-- is built dynamic, copied into a fixed-size mesh that the chunk keeps (a MeshPart goes blank
+-- once its editable mesh is destroyed), and the dynamic one is destroyed. When the budget fills
+-- up anyway, the view distance shrinks so the chunks nearest the camera always fit, and grows
+-- again later.
 
 local AssetService = game:GetService("AssetService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -19,14 +26,27 @@ Renderer.__index = Renderer
 Renderer.VIEW_DISTANCE = 136
 -- Time spent building meshes per frame (s).
 Renderer.BUDGET = 0.004
--- Mesh parts being created at once (CreateMeshPartAsync yields).
+-- Chunks being built at once (mesh copies and parts are made asynchronously). Each holds one
+-- dynamic mesh while building, so this must stay well under the 8 a client may hold.
 Renderer.MAX_IN_FLIGHT = 4
 Renderer.WATER_TRANSPARENCY = 0.3
 -- Quads per mesh: EditableMesh allows 20 000 triangles.
 Renderer.MAX_QUADS = 9900
+-- After the mesh memory budget filled up, try a wider view again this long after the last
+-- change (s).
+Renderer.GROW_AFTER = 15
 
 local CHUNK = Mesher.CHUNK_CELLS -- 16 m
 local HALF = CHUNK / 2
+-- Quad corners lie on the chunk's 0.5 m grid: 0..32 steps per axis.
+local GRID = CHUNK * 2 + 1
+-- makeParts' error when the client's editable-mesh memory budget is full.
+local BUDGET_FULL = "memory budget full"
+
+local NORMALS: { Vector3 } = {}
+for f, face in Mesher.FACES do
+	NORMALS[f] = Units.dirToRoblox(face.n[1], face.n[2], face.n[3])
+end
 
 type ChunkState = {
 	key: number,
@@ -54,9 +74,21 @@ export type Renderer = typeof(setmetatable(
 		damage: (x: number, y: number, z: number) -> number,
 		damagedCells: { [number]: boolean },
 		lastCentre: { number },
+		-- Camera position at the last update (m).
+		camX: number,
+		camY: number,
+		-- View distance that fits the mesh memory budget (m), at most VIEW_DISTANCE.
+		viewLimit: number,
+		-- When the budget last filled up or the view last grew (os.clock()).
+		settledAt: number,
 		failures: number,
 		lastError: string?,
 		triangles: number,
+		meshCount: number,
+		budgetHits: number,
+		-- Meshes and triangles alive the first time the budget filled up.
+		budgetMeshes: number?,
+		budgetTriangles: number?,
 	},
 	Renderer
 ))
@@ -74,14 +106,29 @@ function Renderer.new(world: World.World, damage: (x: number, y: number, z: numb
 		damage = damage,
 		damagedCells = {},
 		lastCentre = { math.huge, math.huge },
+		camX = 0,
+		camY = 0,
+		viewLimit = Renderer.VIEW_DISTANCE,
+		settledAt = 0,
 		failures = 0,
 		lastError = nil,
 		triangles = 0,
+		meshCount = 0,
+		budgetHits = 0,
+		budgetMeshes = nil,
+		budgetTriangles = nil,
 	}, Renderer)
 end
 
 local function chunkKey(cx: number, cy: number, cz: number): number
 	return cx + 1024 * (cy + 1024 * cz)
+end
+
+-- Horizontal distance (m) from (x, y) to the nearest point of chunk column (cx, cy).
+local function columnDistance(cx: number, cy: number, x: number, y: number): number
+	local dx = math.max(0, math.abs((cx + 0.5) * CHUNK - x) - HALF)
+	local dy = math.max(0, math.abs((cy + 0.5) * CHUNK - y) - HALF)
+	return math.sqrt(dx * dx + dy * dy)
 end
 
 function Renderer.chunkCount(self: Renderer): (number, number)
@@ -124,42 +171,82 @@ function Renderer.setDamagedCell(self: Renderer, x: number, y: number, z: number
 	self:markBlock(x, y, z)
 end
 
-local function newMesh(quads: Mesher.Quads, first: number, last: number): EditableMesh
+-- One editable mesh for quads first..last, centred on its own bounding box, and that centre
+-- relative to the chunk centre (studs); or nil when the client's mesh memory budget is full.
+-- Centring keeps the part's bounding box (which Roblox culls by) on the geometry. To save
+-- budget, quads facing the same way share corner vertices, and corners share one colour per
+-- distinct shade, one normal per direction and a single UV (instead of each corner getting its
+-- own vertex, colour, normal and UV).
+local function newMesh(quads: Mesher.Quads, first: number, last: number): (EditableMesh?, Vector3)
 	local em = AssetService:CreateEditableMesh({})
-	local pos, col, flip = quads.pos, quads.col, quads.flip
+	if not em then
+		return nil, Vector3.zero
+	end
+	local pos, col, dir, flip = quads.pos, quads.col, quads.dir, quads.flip
+	local lo, hi = { math.huge, math.huge, math.huge }, { -math.huge, -math.huge, -math.huge }
+	for o = (first - 1) * 12 + 1, last * 12, 3 do
+		for a = 1, 3 do
+			local v = pos[o + a - 1]
+			lo[a], hi[a] = math.min(lo[a], v), math.max(hi[a], v)
+		end
+	end
+	local mx, my, mz = (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2, (lo[3] + hi[3]) / 2
+	local vertexIds: { [number]: number } = {}
+	local colourIds: { [number]: number } = {}
+	local normalIds = table.create(6, 0)
+	for f = 1, 6 do
+		normalIds[f] = em:AddNormal(NORMALS[f])
+	end
+	local uv = em:AddUV(Vector2.zero)
+	local uvs = { uv, uv, uv }
 	local ids = table.create(4, 0)
 	local colours = table.create(4, 0)
 	for i = first, last do
 		local base = (i - 1) * 12
+		local f = dir[i]
 		for k = 0, 3 do
 			local o = base + k * 3
-			-- Chunk-local meters → studs around the chunk centre, Roblox axes (x, z, −y).
-			local x, y, z = pos[o + 1] - HALF, pos[o + 2] - HALF, pos[o + 3] - HALF
-			ids[k + 1] = em:AddVertex(Vector3.new(x * 2, z * 2, -y * 2))
-			colours[k + 1] = em:AddColor(Color3.new(col[o + 1], col[o + 2], col[o + 3]), 1)
+			local x, y, z = pos[o + 1], pos[o + 2], pos[o + 3]
+			local key = f + 8 * (math.round(x * 2) + GRID * (math.round(y * 2) + GRID * math.round(z * 2)))
+			local id = vertexIds[key]
+			if not id then
+				-- Chunk-local meters → studs around the mesh centre, Roblox axes (x, z, −y).
+				id = em:AddVertex(Vector3.new((x - mx) * 2, (z - mz) * 2, -(y - my) * 2))
+				vertexIds[key] = id
+			end
+			ids[k + 1] = id
+			local r, g, bl = math.round(col[o + 1] * 255), math.round(col[o + 2] * 255), math.round(col[o + 3] * 255)
+			local rgb = r * 65536 + g * 256 + bl
+			local colourId = colourIds[rgb]
+			if not colourId then
+				colourId = em:AddColor(Color3.fromRGB(r, g, bl), 1)
+				colourIds[rgb] = colourId
+			end
+			colours[k + 1] = colourId
 		end
 		local a, b, c, d = 1, 2, 3, 4
 		if flip[i] then
 			a, b, c, d = 2, 3, 4, 1
 		end
+		local normal = normalIds[f]
+		local normals = { normal, normal, normal }
 		local f1 = em:AddTriangle(ids[a], ids[b], ids[c])
 		em:SetFaceColors(f1, { colours[a], colours[b], colours[c] })
+		em:SetFaceNormals(f1, normals)
+		em:SetFaceUVs(f1, uvs)
 		local f2 = em:AddTriangle(ids[a], ids[c], ids[d])
 		em:SetFaceColors(f2, { colours[a], colours[c], colours[d] })
+		em:SetFaceNormals(f2, normals)
+		em:SetFaceUVs(f2, uvs)
 	end
-	-- Pin the bounding box to the whole chunk: two tiny (invisible) triangles at opposite
-	-- corners. Roblox culls a part by its bounding box, so a box smaller than the drawn
-	-- geometry makes whole chunks vanish at some view angles; and if the mesh is centred on
-	-- its box, a symmetric box keeps the part's centre at the chunk's centre.
-	local s, e = CHUNK, 0.002
-	for _, sign in { -1, 1 } do
-		local c = sign * s
-		local a = em:AddVertex(Vector3.new(c, c, c))
-		local b = em:AddVertex(Vector3.new(c - sign * e, c, c))
-		local d = em:AddVertex(Vector3.new(c, c - sign * e, c))
-		em:AddTriangle(a, b, d)
-	end
-	return em
+	-- Free the default attributes that the shared ones above replaced.
+	em:RemoveUnused()
+	return em, Vector3.new((mx - HALF) * 2, (mz - HALF) * 2, -(my - HALF) * 2)
+end
+
+-- A fixed-size copy of `em`, or nil when the budget is full. Yields.
+local function fixedCopy(em: EditableMesh): EditableMesh?
+	return AssetService:CreateEditableMeshAsync(Content.fromObject(em), { FixedSize = true })
 end
 
 -- Options for CreateMeshPartAsync: precise render fidelity (no automatic level of detail)
@@ -182,6 +269,10 @@ local function createPart(em: EditableMesh): MeshPart
 	return AssetService:CreateMeshPartAsync(content, partOptions)
 end
 
+local function isBudgetError(err: string): boolean
+	return err == BUDGET_FULL or string.find(string.lower(err), "budget", 1, true) ~= nil
+end
+
 -- Turn quads into one or more mesh parts (each under the triangle limit). Returns nil and the
 -- error if any of them could not be made (nothing is left behind in that case).
 local function makeParts(quads: Mesher.Quads, transparency: number): ({ MeshPart }?, { EditableMesh }?, string?)
@@ -198,16 +289,33 @@ local function makeParts(quads: Mesher.Quads, transparency: number): ({ MeshPart
 	local first = 1
 	while first <= quads.count do
 		local last = math.min(first + Renderer.MAX_QUADS - 1, quads.count)
-		local ok, em = pcall(newMesh, quads, first, last)
+		local ok, result, offset = pcall(newMesh, quads, first, last)
 		if not ok then
-			return fail("mesh: " .. tostring(em))
+			return fail("mesh: " .. tostring(result))
 		end
-		table.insert(meshes, em :: EditableMesh)
-		local okPart, part = pcall(createPart, em :: EditableMesh)
+		local em = result :: EditableMesh?
+		if not em then
+			return fail(BUDGET_FULL)
+		end
+		-- Keep a fixed-size copy and free the dynamic mesh (only 8 may exist at once).
+		local okCopy, copy = pcall(fixedCopy, em)
+		em:Destroy()
+		if not okCopy then
+			return fail("fixed-size copy: " .. tostring(copy))
+		end
+		local fixed = copy :: EditableMesh?
+		if not fixed then
+			return fail(BUDGET_FULL)
+		end
+		table.insert(meshes, fixed)
+		local okPart, part = pcall(createPart, fixed)
 		if not okPart then
 			return fail("mesh part: " .. tostring(part))
 		end
 		local mp = part :: MeshPart
+		-- The mesh is centred on its own box, `offset` from the chunk centre: pivot on the chunk
+		-- centre so `PivotTo(chunk centre)` places it.
+		mp.PivotOffset = CFrame.new(-offset)
 		mp.Anchored = true
 		mp.CanCollide = false
 		mp.CanQuery = false
@@ -224,6 +332,7 @@ end
 
 local function clearChunk(self: Renderer, c: ChunkState)
 	self.triangles -= c.triangles
+	self.meshCount -= #c.meshes
 	c.triangles = 0
 	for _, part in c.parts do
 		part:Destroy()
@@ -232,6 +341,34 @@ local function clearChunk(self: Renderer, c: ChunkState)
 		mesh:Destroy()
 	end
 	c.parts, c.meshes = {}, {}
+end
+
+-- The mesh memory budget is full while building chunk `c`. Shrink the view to drop the
+-- farthest ring of built chunks (or the ring of `c`, if no built chunk is farther), so the
+-- chunks nearest the camera always find room. `update` widens the view again later.
+local function budgetFull(self: Renderer, c: ChunkState)
+	local now = os.clock()
+	self.budgetHits += 1
+	self.settledAt = now
+	if self.budgetMeshes == nil then
+		self.budgetMeshes, self.budgetTriangles = self.meshCount, self.triangles
+	end
+	local far = columnDistance(c.cx, c.cy, self.camX, self.camY)
+	for _, other in self.chunks do
+		if #other.parts > 0 then
+			far = math.max(far, columnDistance(other.cx, other.cy, self.camX, self.camY))
+		end
+	end
+	local limit = math.max(0, far - 0.5)
+	if limit < self.viewLimit then
+		self.viewLimit = limit
+		-- Re-plan on the next update: unloading the far ring frees its meshes.
+		self.lastCentre = { math.huge, math.huge }
+		warn(
+			`mesh memory budget full at {self.meshCount} meshes, {self.triangles // 1000}k triangles: view distance {math.floor(limit)} m`
+		)
+	end
+	c.retryAt = now + 0.2 + 0.3 * math.random()
 end
 
 function Renderer.buildChunk(self: Renderer, c: ChunkState)
@@ -266,10 +403,15 @@ function Renderer.buildChunk(self: Renderer, c: ChunkState)
 		c.building = false
 		if not parts or not meshes then
 			-- Keep the old mesh on screen and try again shortly.
+			local reason = err or "unknown error"
 			self.failures += 1
-			self.lastError = err
-			warn(`could not build chunk {c.cx},{c.cy},{c.cz}: {err}`)
-			c.retryAt = os.clock() + 1 + math.random()
+			self.lastError = reason
+			if isBudgetError(reason) then
+				budgetFull(self, c)
+			else
+				warn(`could not build chunk {c.cx},{c.cy},{c.cz}: {reason}`)
+				c.retryAt = os.clock() + 1 + math.random()
+			end
 			if self.chunks[c.key] == c and not c.queued then
 				c.queued = true
 				table.insert(self.queue, c)
@@ -288,11 +430,12 @@ function Renderer.buildChunk(self: Renderer, c: ChunkState)
 		end
 		local centre = CFrame.new(Units.toRoblox((c.cx + 0.5) * CHUNK, (c.cy + 0.5) * CHUNK, (c.cz + 0.5) * CHUNK))
 		for _, p in parts do
-			p.CFrame = centre
+			p:PivotTo(centre)
 			p.Parent = self.folder
 		end
 		clearChunk(self, c)
 		c.parts, c.meshes = parts, meshes
+		self.meshCount += #meshes
 		c.built = version
 		c.triangles = (data.opaque.count + data.water.count) * 2
 		self.triangles += c.triangles
@@ -307,17 +450,22 @@ end
 -- Keep chunks around the camera (meters) loaded and rebuild changed ones within the budget.
 function Renderer.update(self: Renderer, camX: number, camY: number)
 	local w = self.world
-	-- Re-plan loaded chunks when the camera moved more than 4 m.
+	self.camX, self.camY = camX, camY
+	-- A while after the mesh memory budget last filled up, try a wider view again.
+	if self.viewLimit < Renderer.VIEW_DISTANCE and os.clock() - self.settledAt > Renderer.GROW_AFTER then
+		self.viewLimit = math.min(Renderer.VIEW_DISTANCE, self.viewLimit + CHUNK)
+		self.settledAt = os.clock()
+		self.lastCentre = { math.huge, math.huge }
+	end
+	-- Re-plan loaded chunks when the camera moved more than 4 m (or the view changed).
 	if math.abs(camX - self.lastCentre[1]) + math.abs(camY - self.lastCentre[2]) > 4 then
 		self.lastCentre = { camX, camY }
-		local view = Renderer.VIEW_DISTANCE
+		local view = math.min(Renderer.VIEW_DISTANCE, self.viewLimit)
 		local maxX, maxY, maxZ = w.cellsX // CHUNK - 1, w.cellsY // CHUNK - 1, (w.cellsZ - 1) // CHUNK
 		local wanted = {}
 		for cx = math.max(0, math.floor((camX - view) / CHUNK)), math.min(maxX, math.floor((camX + view) / CHUNK)) do
 			for cy = math.max(0, math.floor((camY - view) / CHUNK)), math.min(maxY, math.floor((camY + view) / CHUNK)) do
-				local dx = math.max(0, math.abs((cx + 0.5) * CHUNK - camX) - HALF)
-				local dy = math.max(0, math.abs((cy + 0.5) * CHUNK - camY) - HALF)
-				if dx * dx + dy * dy <= view * view then
+				if columnDistance(cx, cy, camX, camY) <= view then
 					for cz = 0, maxZ do
 						local key = chunkKey(cx, cy, cz)
 						wanted[key] = true

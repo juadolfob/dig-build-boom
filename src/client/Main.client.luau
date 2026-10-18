@@ -480,14 +480,20 @@ local function frame(dt: number)
 	if settings.debug then
 		local loaded, queued = renderer:chunkCount()
 		local ping = (Players.LocalPlayer :: Player):GetNetworkPing() * 1000
+		local budget = if renderer.budgetMeshes
+			then `mesh budget full {renderer.budgetHits}×, first at {renderer.budgetMeshes} meshes, {(renderer.budgetTriangles or 0) // 1000}k tris`
+			else "mesh budget ok"
 		debugText = string.format(
-			"%d fps  ping %d ms\nchunks %d (+%d queued, %d building)  tris %dk\nmesh failures %d %s\nworld %.1f MB, %d split cells\npos %.2f %.2f %.2f  correction %.3f m\nseq %d  pending %d",
+			"%d fps  ping %d ms\nchunks %d (+%d queued, %d building)  meshes %d  tris %dk  view %d m\n%s\nmesh failures %d %s\nworld %.1f MB, %d split cells\npos %.2f %.2f %.2f  correction %.3f m\nseq %d  pending %d",
 			math.floor(fps + 0.5),
 			math.floor(ping + 0.5),
 			loaded,
 			queued,
 			renderer.inFlight,
+			renderer.meshCount,
 			renderer.triangles // 1000,
+			math.floor(math.min(renderer.viewLimit, Renderer.VIEW_DISTANCE)),
+			budget,
 			renderer.failures,
 			renderer.lastError or "",
 			world:memoryBytes() / 1e6,
