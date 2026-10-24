@@ -140,6 +140,34 @@ return function(test)
 		check.falsy(w:isChunkLoaded(1000 // 32, 1000 // 32, 0))
 	end)
 
+	test("collapses are ordered against region snapshots too", function()
+		local server = groundWorld(2048, 2048, 64)
+		local s = newSession()
+		s:setMap(bigHeader())
+		s:update(0) -- asks for region (1, 1) first
+		-- The snapshot (tick 5) has a 1 m cube that a collapse at tick 7 removes, and one that a
+		-- collapse at tick 3 removed before the snapshot was taken (rebuilt since).
+		for i = 0, 7 do
+			server:setRaw(130 + i % 2, 130 + (i // 2) % 2, 10 + i // 4, Block.solid(0x555555))
+			server:setRaw(140 + i % 2, 140 + (i // 2) % 2, 10 + i // 4, Block.solid(0x666666))
+		end
+		local function collapse(tick: number, x: number): buffer
+			return Protocol.encodeCollapse(tick, 1, { { x, x, 10, 2, Block.solid(0x555555), Block.AIR } })[1]
+		end
+		s:receive(collapse(3, 140))
+		s:receive(collapse(7, 130))
+		s:receive(regionMessage(server, 1, 1, 5))
+		local w = s.world :: World.World
+		check.eq(w:get(131, 131, 11), Block.AIR, "newer collapse applied after loading")
+		check.eq(w:get(141, 141, 11), Block.solid(0x666666), "older collapse dropped")
+		check.eq(#s:takeCollapses(), 0, "nothing to animate for a region that was loading")
+		s:receive(collapse(9, 140))
+		check.eq(w:get(140, 140, 10), Block.AIR)
+		local shown = s:takeCollapses()
+		check.eq(#shown, 1, "a loaded region's collapse is animated")
+		check.eq(#shown[1].entries, 1)
+	end)
+
 	test("no simulation until the ground within 32 m is loaded", function()
 		local server = groundWorld(2048, 2048, 64)
 		local s = newSession()

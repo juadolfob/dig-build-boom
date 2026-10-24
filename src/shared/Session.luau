@@ -59,6 +59,8 @@ export type Remote = {
 	shown: Protocol.Snapshot?,
 }
 
+-- A group of blocks that fell (removed from the world already), for the falling animation.
+export type Collapse = { id: number, entries: { Protocol.CollapseEntry }, at: number }
 export type KillEntry = { killer: number?, victim: number, cause: number, weapon: number, at: number }
 export type Shot = { shooter: number, origin: { number }, directions: { { number } }, at: number }
 export type Explosion = { x: number, y: number, z: number, at: number }
@@ -99,6 +101,7 @@ export type Session = typeof(setmetatable(
 		killFeed: { KillEntry },
 		shots: { Shot },
 		explosions: { Explosion },
+		collapses: { Collapse },
 		grenades: { Grenade.Grenade },
 		blockDamage: { [number]: { damage: number, at: number } },
 		messages: { { text: string, at: number } },
@@ -161,6 +164,7 @@ function Session.new(send: Send, decompress: (data: buffer) -> buffer): Session
 		killFeed = {},
 		shots = {},
 		explosions = {},
+		collapses = {},
 		grenades = {},
 		blockDamage = {},
 		messages = {},
@@ -311,6 +315,39 @@ function Session.receive(self: Session, buf: buffer)
 				elseif state and tick > state then
 					self:applyChange(world, c[1], c[2], c[3], c[4])
 				end
+			end
+		end
+	elseif kind == Protocol.SV_COLLAPSE then
+		local tick, id, entries = Protocol.decodeCollapse(r)
+		if world then
+			local shown = {}
+			for _, e in entries do
+				local key = e[1] // 128 + self.regionsX * (e[2] // 128)
+				local state = self.regions[key]
+				if state == LOADING then
+					local queue = self.regionChanges[key]
+					if e[4] == 2 then
+						for i = 0, 7 do
+							table.insert(queue, { tick, e[1] + i % 2, e[2] + (i // 2) % 2, e[3] + i // 4, e[6] })
+						end
+					else
+						table.insert(queue, { tick, e[1], e[2], e[3], e[6] })
+					end
+				elseif state and tick > state then
+					if e[4] == 2 then
+						world:setCell(e[1] // 2, e[2] // 2, e[3] // 2, e[6])
+						for i = 0, 7 do
+							self.blockDamage[e[1] + i % 2 + world.sizeX * (e[2] + (i // 2) % 2 + world.sizeY * (e[3] + i // 4))] =
+								nil
+						end
+					else
+						self:applyChange(world, e[1], e[2], e[3], e[6])
+					end
+					table.insert(shown, e)
+				end
+			end
+			if #shown > 0 then
+				table.insert(self.collapses, { id = id, entries = shown, at = self.now })
 			end
 		end
 	elseif kind == Protocol.SV_REGION then
@@ -792,6 +829,13 @@ function Session.takeRecoil(self: Session): (number, number)
 	local p, y = self.recoilPitch, self.recoilYaw
 	self.recoilPitch, self.recoilYaw = 0, 0
 	return p, y
+end
+
+-- Take the groups that fell since the last call (for the falling animation).
+function Session.takeCollapses(self: Session): { Collapse }
+	local c = self.collapses
+	self.collapses = {}
+	return c
 end
 
 -- Take the blocks changed since the last call (for re-meshing).

@@ -1,11 +1,12 @@
 --!strict
--- The authoritative match (see `net/sync`, `game/*`, `player/health`, `tools/*`, `combat/*`):
--- players, teams, life and respawn, inputs, combat with lag compensation, building, grenades,
--- god mode and fog of war. Pure Luau: the Roblox server script feeds it messages and ticks,
+-- The authoritative match (see `net/sync`, `game/*`, `player/health`, `tools/*`, `combat/*`,
+-- `world/structural-collapse`): players, teams, life and respawn, inputs, combat with lag
+-- compensation, building, grenades, falling blocks, god mode and fog of war. Pure Luau: the Roblox server script feeds it messages and ticks,
 -- and passes functions that send buffers to players. Lune tests run it with simulated clients.
 
 local Block = require("./Block")
 local Building = require("./Building")
+local Collapse = require("./Collapse")
 local Grenade = require("./Grenade")
 local MapPackage = require("./MapPackage")
 local Movement = require("./Movement")
@@ -102,6 +103,10 @@ export type Match = typeof(setmetatable(
 		-- Per region: bumped by every block change in it, and the last compressed snapshot.
 		regionVersions: { [number]: number },
 		regionCache: { [number]: { version: number, data: buffer } },
+		collapse: Collapse.Collapse,
+		-- While a fallen group is removed: its changes go out as one SV_COLLAPSE.
+		collapsing: boolean,
+		nextCollapseId: number,
 		grenades: { Grenade.Grenade },
 		nextGrenadeId: number,
 	},
@@ -129,14 +134,23 @@ function Match.new(world: World.World, header: MapPackage.Header, config: Config
 		regionsY = 0,
 		regionVersions = {},
 		regionCache = {},
+		collapse = Collapse.new(world),
+		collapsing = false,
+		nextCollapseId = 0,
 		grenades = {},
 		nextGrenadeId = 1,
 	}, Match)
 	self.regionsX, self.regionsY = MapPackage.regionCounts(world)
 	world:addListener(function(x, y, z, value)
-		table.insert(self.pendingBlocks, { x, y, z, value })
 		local key = x // 128 + self.regionsX * (y // 128)
 		self.regionVersions[key] = (self.regionVersions[key] or 0) + 1
+		if self.collapsing then
+			return
+		end
+		table.insert(self.pendingBlocks, { x, y, z, value })
+		if not Block.isSolid(value) then
+			self.collapse:seedAround(x, y, z)
+		end
 	end)
 	return self
 end
@@ -938,6 +952,54 @@ function Match.flushBlocks(self: Match)
 	end
 end
 
+-- Remove the groups of blocks that lost their support this tick and announce each one as a
+-- single SV_COLLAPSE. Falling blocks give no stock back.
+function Match.runCollapse(self: Match)
+	local groups = self.collapse:run()
+	if #groups == 0 then
+		return
+	end
+	local world = self.world
+	for _, group in groups do
+		local entries: { Protocol.CollapseEntry } = {}
+		self.collapsing = true
+		for _, n in group do
+			if n.size == 2 then
+				local before = world:cellValue(n.x // 2, n.y // 2, n.z // 2)
+				local after = table.create(8, 0)
+				for i = 0, 7 do
+					local x, y, z = n.x + i % 2, n.y + (i // 2) % 2, n.z + i // 4
+					local _, new = world:removeBlock(x, y, z)
+					after[i + 1] = new
+					self.blockDamage[blockKey(world, x, y, z)] = nil
+				end
+				local same = true
+				for i = 2, 8 do
+					same = same and after[i] == after[1]
+				end
+				if same then
+					table.insert(entries, { n.x, n.y, n.z, 2, before, after[1] })
+				else
+					-- The water rule made the cell partly water: send its blocks one by one.
+					for i = 0, 7 do
+						table.insert(entries, { n.x + i % 2, n.y + (i // 2) % 2, n.z + i // 4, 1, before, after[i + 1] })
+					end
+				end
+			else
+				local before = world:get(n.x, n.y, n.z)
+				local _, new = world:removeBlock(n.x, n.y, n.z)
+				self.blockDamage[blockKey(world, n.x, n.y, n.z)] = nil
+				table.insert(entries, { n.x, n.y, n.z, 1, before, new })
+			end
+		end
+		self.collapsing = false
+		self.nextCollapseId = (self.nextCollapseId + 1) % 65536
+		for _, buf in Protocol.encodeCollapse(self.tick, self.nextCollapseId, entries) do
+			self:broadcast(buf)
+		end
+	end
+end
+
 -- The compressed snapshot of a region as it is now, re-encoded only after it changed.
 function Match.regionSnapshot(self: Match, key: number): buffer
 	local version = self.regionVersions[key] or 0
@@ -986,6 +1048,7 @@ function Match.step(self: Match)
 	self:stepGrenades()
 	self:recordHistory()
 	self:flushBlocks()
+	self:runCollapse()
 	self:serveRegions()
 	self:sendStates()
 	if self.tick % 60 == 0 then

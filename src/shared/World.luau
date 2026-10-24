@@ -734,12 +734,12 @@ function World.removedValue(self: World, x: number, y: number, z: number): numbe
 		level ~= nil
 		and z <= level
 		and (
-			self:get(x + 1, y, z) == WATER
-			or self:get(x - 1, y, z) == WATER
-			or self:get(x, y + 1, z) == WATER
-			or self:get(x, y - 1, z) == WATER
-			or self:get(x, y, z + 1) == WATER
-			or self:get(x, y, z - 1) == WATER
+			self:blockKind(x + 1, y, z) == WATER
+			or self:blockKind(x - 1, y, z) == WATER
+			or self:blockKind(x, y + 1, z) == WATER
+			or self:blockKind(x, y - 1, z) == WATER
+			or self:blockKind(x, y, z + 1) == WATER
+			or self:blockKind(x, y, z - 1) == WATER
 		)
 	then
 		return WATER

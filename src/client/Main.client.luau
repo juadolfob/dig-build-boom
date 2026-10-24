@@ -24,6 +24,7 @@ local CameraRig = require(script.Parent:WaitForChild("CameraRig"))
 local Characters = require(script.Parent:WaitForChild("Characters"))
 local Controls = require(script.Parent:WaitForChild("Controls"))
 local Effects = require(script.Parent:WaitForChild("Effects"))
+local FallingBlocks = require(script.Parent:WaitForChild("FallingBlocks"))
 local Hud = require(script.Parent:WaitForChild("Hud"))
 local Renderer = require(script.Parent:WaitForChild("Renderer"))
 local Settings = require(script.Parent:WaitForChild("Settings"))
@@ -129,6 +130,7 @@ end, function(rx, ry)
 	return session:isRegionLoaded(rx, ry)
 end)
 local effects = Effects.new()
+local falling = FallingBlocks.new()
 local viewModel = ViewModel.new(camera)
 local characters = Characters.new(Match.TEAM_COLOURS)
 
@@ -322,6 +324,10 @@ local function frame(dt: number)
 		CameraRig.overview(camera, world, session.now, focus and focus[1], focus and focus[2])
 	end
 	local camX, camY, camZ = Units.fromRoblox(camera.CFrame.Position)
+	for _, collapse in session:takeCollapses() do
+		falling:add(world, collapse, camX, camY)
+	end
+	falling:update(dt)
 	renderer:update(camX, camY)
 	effects:fog(
 		session.fogColour,

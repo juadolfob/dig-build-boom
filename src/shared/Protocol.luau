@@ -45,6 +45,7 @@ Protocol.SV_FOG = 35
 Protocol.SV_SETTINGS = 36
 -- 37 was the join-time change log; regions now come from the server with edits included.
 Protocol.SV_REGION = 38
+Protocol.SV_COLLAPSE = 39
 
 -- Kill causes.
 Protocol.CAUSE_WEAPON = 0
@@ -643,6 +644,54 @@ function Protocol.decodeBlocks(r: Reader): (number, { BlockChange })
 		list[k] = { Protocol.ru16(r), Protocol.ru16(r), Protocol.ru16(r), Protocol.ru32(r) }
 	end
 	return tick, list
+end
+
+-- Falling blocks --------------------------------------------------------------------------
+
+-- One removed node of a fallen group: its minimum block, size in blocks (2 for a whole 1 m
+-- cell, 1 for a 0.5 m block), and the value before and after removal.
+export type CollapseEntry = { number } -- {x, y, z, size, before, after}
+
+Protocol.COLLAPSE_PER_MESSAGE = 4000
+
+-- A group of blocks that fell in server tick `tick`, in messages of at most
+-- COLLAPSE_PER_MESSAGE entries sharing the group's id.
+function Protocol.encodeCollapse(tick: number, id: number, entries: { CollapseEntry }): { buffer }
+	local out = {}
+	local i = 1
+	repeat
+		local count = math.min(Protocol.COLLAPSE_PER_MESSAGE, #entries - i + 1)
+		local w = Protocol.writer(9 + count * 15)
+		Protocol.u8(w, Protocol.SV_COLLAPSE)
+		Protocol.u32(w, tick)
+		Protocol.u16(w, id)
+		Protocol.u16(w, count)
+		for k = i, i + count - 1 do
+			local e = entries[k]
+			Protocol.u16(w, e[1])
+			Protocol.u16(w, e[2])
+			Protocol.u16(w, e[3])
+			Protocol.u8(w, e[4])
+			Protocol.u32(w, e[5])
+			Protocol.u32(w, e[6])
+		end
+		table.insert(out, Protocol.finish(w))
+		i += count
+	until i > #entries
+	return out
+end
+
+function Protocol.decodeCollapse(r: Reader): (number, number, { CollapseEntry })
+	local tick, id, count = Protocol.ru32(r), Protocol.ru16(r), Protocol.ru16(r)
+	local list = table.create(count)
+	for k = 1, count do
+		local x, y, z, size = Protocol.ru16(r), Protocol.ru16(r), Protocol.ru16(r), Protocol.ru8(r)
+		if size ~= 1 and size ~= 2 then
+			error("bad collapse entry size", 0)
+		end
+		list[k] = { x, y, z, size, Protocol.ru32(r), Protocol.ru32(r) }
+	end
+	return tick, id, list
 end
 
 -- Regions ------------------------------------------------------------------------------

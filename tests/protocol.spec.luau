@@ -157,6 +157,31 @@ return function(test)
 		check.eq(all[20][4], 0x02FF00FF)
 	end)
 
+	test("collapse: entries round trip, split into messages with one id", function()
+		local entries = {}
+		for i = 1, 4500 do
+			entries[i] = { i % 4096, 7, 30 + i % 2, if i % 3 == 0 then 1 else 2, 0x02123456, 0x01000000 }
+		end
+		local messages = Protocol.encodeCollapse(99, 12, entries)
+		check.eq(#messages, 2)
+		local all = {}
+		for _, m in messages do
+			local kind, r = reader(m)
+			check.eq(kind, Protocol.SV_COLLAPSE)
+			local tick, id, list = Protocol.decodeCollapse(r)
+			check.eq(tick, 99)
+			check.eq(id, 12)
+			for _, e in list do
+				table.insert(all, e)
+			end
+		end
+		check.eq(#all, 4500)
+		check.eq(all[4500][1], 4500 % 4096)
+		check.eq(all[3][4], 1)
+		check.eq(all[3][5], 0x02123456)
+		check.eq(all[3][6], 0x01000000)
+	end)
+
 	test("region request and region snapshot round trip", function()
 		local kind, r = reader(Protocol.encodeRegionRequest(31, 7))
 		check.eq(kind, Protocol.CL_REGION_REQUEST)
