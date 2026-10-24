@@ -38,48 +38,37 @@ The server SHALL send each client the state of other players at least 20 times p
 - **THEN** the observing client shows continuous motion without stepping at the update rate
 
 ### Requirement: Player capacity
-The maximum number of players SHALL be configurable per server, defaulting to 32. With 64 players moving, the server SHALL send each client no more than 64 KiB/s of player updates on average.
+The maximum number of players per server SHALL be set in the experience's settings, defaulting to 32 and at most 64. With 64 players moving, the server SHALL send each client no more than 50 KB/s on average.
 
 #### Scenario: Bandwidth at 64 players
 - **WHEN** 64 players run around constantly for one minute
-- **THEN** each client receives at most 64 KiB/s of player update data on average
-
-### Requirement: Map cache
-Clients SHALL keep downloaded maps in a local cache keyed by content hash. When the welcome's map hash is already cached, the client SHALL tell the server, and the server SHALL send only the chunks that have changed since the map was loaded.
-
-#### Scenario: Rejoining the same map
-- **WHEN** a client that has the map cached joins a server where 20 chunks have changed
-- **THEN** the server sends only those 20 chunks, and the client's world matches the server's
-
-#### Scenario: Cache miss
-- **WHEN** the client does not have the map cached
-- **THEN** the server streams the whole world and the client caches the original map once it has it
-
-### Requirement: World streaming
-When the client needs the world, the server SHALL send it chunk by chunk, closest chunks to the player's spawn point first, and SHALL NOT spawn the player until every chunk within 32 m of the spawn point has been delivered.
-
-#### Scenario: Spawning waits for nearby terrain
-- **WHEN** a client has received only half of the chunks within 32 m of its spawn point
-- **THEN** the player is not yet spawned
-
-#### Scenario: Full world eventually arrives
-- **WHEN** a client stays connected
-- **THEN** it eventually receives every chunk that is not entirely air
-
-### Requirement: Empty chunks are not sent
-Chunks that are entirely air SHALL NOT be sent; a client SHALL treat any chunk it has not received, after the server signals the end of streaming, as air.
-
-#### Scenario: Sky chunks skipped
-- **WHEN** a world whose top two chunk layers are entirely air is streamed
-- **THEN** no chunk data is sent for those layers
+- **THEN** each client receives at most 50 KB/s on average
 
 ### Requirement: Block change broadcast
-Every accepted block change SHALL be sent to all connected clients, in the order the server applied them, including clients still streaming the world.
+Every accepted block change SHALL be sent to all clients in the order the server applied it, including clients still loading the map, which apply the changes after loading.
 
 #### Scenario: Change during streaming
-- **WHEN** a block changes in a chunk that a joining client has already received
-- **THEN** that client also receives the change and its copy of the world matches the server's
+- **WHEN** a block changes while a joining client is still loading the map
+- **THEN** that client also applies the change and its world matches the server's
 
 #### Scenario: Order is preserved
 - **WHEN** a block is placed and then removed in consecutive ticks
 - **THEN** every client ends with that block in the same state as the server
+
+### Requirement: Map delivery
+The map SHALL reach clients as part of the place. On joining, a client SHALL load the server's current map, then apply every block change made since the server loaded it, in order. The player SHALL NOT spawn before the client reports that its world is ready.
+
+#### Scenario: Joining a match in progress
+- **WHEN** a client joins a server where 300 block changes have happened
+- **THEN** after loading, its world matches the server's, and only then does the player spawn
+
+### Requirement: Fog of war
+The server SHALL NOT send a client the state of an enemy who is more than 136 m from that client's player (the 128 m view distance plus 8 m). Teammates SHALL always be sent.
+
+#### Scenario: Distant enemy
+- **WHEN** an enemy is 200 m from a player
+- **THEN** that player's client receives no state for the enemy and does not draw them
+
+#### Scenario: Enemy comes into view
+- **WHEN** an enemy moves from 150 m to 120 m away
+- **THEN** the client starts receiving their state and draws them

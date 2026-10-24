@@ -5,85 +5,45 @@ Defines how a WebSpades client and server connect and exchange messages: the tra
 
 ## Requirements
 
-### Requirement: WebSocket transport
-Servers SHALL accept WebSocket connections with binary frames only: `wss://` when configured with a certificate trusted by browsers, and `ws://` for local and LAN play.
-
-#### Scenario: Browser connects over wss
-- **WHEN** the browser client connects to a server's `wss://` URL backed by a trusted certificate
-- **THEN** the connection opens without any plugin or extension
-
-#### Scenario: Text frame received
-- **WHEN** the server receives a text frame
-- **THEN** it closes the connection with a protocol-error close reason
-
-### Requirement: WebTransport for servers without a domain
-Servers SHALL be able to accept WebTransport connections with a self-signed certificate valid for at most 14 days, renewed automatically. The server SHALL publish the certificate's SHA-256 fingerprint so clients can connect without a trusted certificate.
-
-#### Scenario: Join a self-hosted server by IP
-- **WHEN** a browser client is given a server address and its current certificate fingerprint
-- **THEN** it connects over WebTransport without a domain name or trusted certificate
-
-#### Scenario: Certificate renewal
-- **WHEN** a server's self-signed certificate is 13 days old
-- **THEN** the server has already created a new certificate and publishes its fingerprint
-
-### Requirement: Same messages on every transport
-Message contents and behaviour SHALL be identical regardless of transport.
-
-#### Scenario: Mixed transports
-- **WHEN** one client joins over WebSocket and another over WebTransport
-- **THEN** both play together with identical behaviour
-
-### Requirement: Message framing
-Each message SHALL start with a message type identifier followed by its payload, and SHALL NOT exceed 1 MiB.
-
-#### Scenario: Oversized message
-- **WHEN** a peer receives a message larger than 1 MiB
-- **THEN** it closes the connection with a protocol-error close reason
-
-#### Scenario: Unknown message type
-- **WHEN** a peer receives a message with a type identifier it does not know
-- **THEN** it closes the connection with a protocol-error close reason
-
-### Requirement: Protocol version handshake
-The first message from a client SHALL be a hello carrying the protocol version and the player's chosen name. The server SHALL reply with either a welcome or a rejection with a reason, before sending anything else.
-
-#### Scenario: Matching version
-- **WHEN** a client sends hello with the server's protocol version and a valid name
-- **THEN** the server replies welcome with the player's assigned id, the world dimensions and the map's content hash
-
-#### Scenario: Message before hello
-- **WHEN** a client sends any other message before hello
-- **THEN** the server closes the connection with a protocol-error close reason
-
-### Requirement: Version mismatch handling
-On a version mismatch the server SHALL reject the hello with the version it expects. A browser client older than the server SHALL reload once to fetch the current client; a client newer than the server, or one that already reloaded, SHALL explain the mismatch instead.
-
-#### Scenario: Outdated browser client
-- **WHEN** a browser client with protocol version 3 joins a version 4 server
-- **THEN** the client reloads the page once and joins with the updated client
-
-#### Scenario: Server is older
-- **WHEN** a version 5 client joins a version 4 server
-- **THEN** the client shows that the server runs an older version and does not reload
-
 ### Requirement: Player names
-Player names SHALL be 1 to 20 Unicode characters after trimming whitespace, SHALL NOT contain control characters, and SHALL be unique on the server among connected players.
+Players SHALL be shown by their Roblox display name. When two players on a server share a display name, both SHALL be shown with their username after it, for example "Builder (@builder_two)".
 
 #### Scenario: Duplicate name
-- **WHEN** a client says hello with a name already used by a connected player
-- **THEN** the server rejects the hello with a reason saying the name is taken
+- **WHEN** two players whose display name is "Builder" are on one server
+- **THEN** the kill feed and scoreboard show each of them as "Builder (@username)"
 
-### Requirement: Server full
-A server SHALL reject a hello with a "server full" reason when it already has its configured maximum number of players.
+### Requirement: Roblox remote messages
+Client and server SHALL exchange game messages only through the remote events the server creates at start-up: unreliable events for input frames and player states, a reliable event for everything else. Each message SHALL be a binary buffer that starts with a message type, encoded and decoded by shared code.
 
-#### Scenario: Full server
-- **WHEN** a client says hello to a server whose 32 player slots are all taken
-- **THEN** the server rejects it with "server full"
+#### Scenario: Unknown message type
+- **WHEN** the server receives a message whose type it does not know
+- **THEN** it ignores the message
 
-### Requirement: Keep-alive and timeout
-Each side SHALL treat the connection as dead and close it after 10 s without receiving any message. Each side SHALL send something at least once per second while connected.
+#### Scenario: Flood of malformed messages
+- **WHEN** a client sends 20 malformed messages within 10 s
+- **THEN** the server removes that player from the server
 
-#### Scenario: Silent client
-- **WHEN** the server receives nothing from a client for 10 s
-- **THEN** the server closes that connection and removes the player
+### Requirement: Unreliable message size
+Every message sent over an unreliable event SHALL be at most 900 bytes after encoding. Data that can be larger SHALL be split into several messages or sent reliably.
+
+#### Scenario: Many players in view
+- **WHEN** 32 players are in view of a client
+- **THEN** their states arrive in several unreliable messages, each at most 900 bytes
+
+### Requirement: Inputs survive packet loss
+Each input message SHALL carry the most recent unacknowledged input frames (up to 8) with their sequence numbers. The server SHALL apply each input frame exactly once and in sequence order.
+
+#### Scenario: One message lost
+- **WHEN** one of a client's input messages is dropped
+- **THEN** the server still applies every input frame in order, using the copies in the next message
+
+#### Scenario: Duplicate frames
+- **WHEN** the server receives an input frame it has already applied
+- **THEN** it ignores that frame
+
+### Requirement: Same version on server and client
+Clients SHALL run the same game version as the server they join. Publishing a new version SHALL NOT disconnect players in a running match: existing servers keep their version until they empty or are migrated with Roblox's update migration.
+
+#### Scenario: Update published
+- **WHEN** a new version is published while matches are running
+- **THEN** players already in a match keep playing, and newly started servers run the new version

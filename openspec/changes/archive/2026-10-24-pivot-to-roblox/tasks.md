@@ -43,5 +43,5 @@ Verification tags: **[lune]** automated Lune tests · **[check]** StyLua + luau-
 ## 6. Docs and playtests
 
 - [x] 6.1 Update `docs/decisions.md`, `README.md` and `docs/improvements/` for the pivot **[check]**
-- [ ] 6.2 Studio playtest: join, load the test map, walk, swim, dig, build, shoot; two-player local server: kill and respawn **[studio]**
-- [ ] 6.3 Studio performance check with an imported classic map: frame rate, memory, mesh count **[studio]**
+- [ ] 6.2 Studio playtest: join, load the test map, walk, swim, dig, build, shoot; two-player local server: kill and respawn **[studio]** — carried over to `support-large-maps` (task 7.x)
+- [ ] 6.3 Studio performance check with an imported classic map: frame rate, memory, mesh count **[studio]** — carried over to `support-large-maps` (task 7.x)
