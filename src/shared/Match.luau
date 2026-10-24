@@ -30,6 +30,9 @@ Match.FOG_OF_WAR = 136
 Match.MAX_GAP_FILL = 30
 Match.GOD_NOTICE_TICKS = 120
 Match.MAX_QUEUE = 64
+-- Region requests: served at most this many per second per player, at most this many waiting.
+Match.REGIONS_PER_SECOND = 8
+Match.MAX_REGION_REQUESTS = 4
 
 local P = PlayerSim.PARAMS
 local TICK = Movement.TICK
@@ -44,6 +47,8 @@ export type Out = {
 export type Config = {
 	mapName: string,
 	fogColour: number,
+	-- Compresses region snapshots (zstd through EncodingService in Roblox).
+	compress: (payload: buffer) -> buffer,
 }
 
 type Past = { tick: number, x: number, y: number, z: number, crouched: boolean, yaw: number }
@@ -74,6 +79,9 @@ export type Player = {
 	god: boolean,
 	godNotices: { [number]: number },
 	ready: boolean,
+	-- Region keys asked for and not yet sent, oldest first, and the tokens to send them.
+	regionRequests: { number },
+	regionTokens: number,
 }
 
 export type Match = typeof(setmetatable(
@@ -87,8 +95,13 @@ export type Match = typeof(setmetatable(
 		order: { number },
 		spawnCount: { [number]: number },
 		blockDamage: { [number]: { damage: number, tick: number } },
-		changed: { [number]: number },
 		pendingBlocks: { Protocol.BlockChange },
+		posScale: number,
+		regionsX: number,
+		regionsY: number,
+		-- Per region: bumped by every block change in it, and the last compressed snapshot.
+		regionVersions: { [number]: number },
+		regionCache: { [number]: { version: number, data: buffer } },
 		grenades: { Grenade.Grenade },
 		nextGrenadeId: number,
 	},
@@ -110,14 +123,20 @@ function Match.new(world: World.World, header: MapPackage.Header, config: Config
 		order = {},
 		spawnCount = { [0] = 0, [1] = 0 },
 		blockDamage = {},
-		changed = {},
 		pendingBlocks = {},
+		posScale = Protocol.positionScale(world.sizeX, world.sizeY, world.sizeZ),
+		regionsX = 0,
+		regionsY = 0,
+		regionVersions = {},
+		regionCache = {},
 		grenades = {},
 		nextGrenadeId = 1,
 	}, Match)
+	self.regionsX, self.regionsY = MapPackage.regionCounts(world)
 	world:addListener(function(x, y, z, value)
-		self.changed[blockKey(world, x, y, z)] = value
 		table.insert(self.pendingBlocks, { x, y, z, value })
+		local key = x // 128 + self.regionsX * (y // 128)
+		self.regionVersions[key] = (self.regionVersions[key] or 0) + 1
 	end)
 	return self
 end
@@ -192,8 +211,9 @@ function Match.teamCounts(self: Match): { [number]: number }
 	return counts
 end
 
--- A player joins: they get the welcome, everyone they need to know about, and the block
--- changes since the map was loaded. They spawn once their client reports its world is ready.
+-- A player joins: they get the welcome and everyone they need to know about. They spawn once
+-- their client reports its world is ready, and ask for the regions around them (with every
+-- change made so far) as they need them.
 function Match.join(self: Match, pid: number, name: string, godAllowed: boolean)
 	local counts = self:teamCounts()
 	local team = if counts[1] < counts[0] then 1 else 0
@@ -221,6 +241,8 @@ function Match.join(self: Match, pid: number, name: string, godAllowed: boolean)
 		god = false,
 		godNotices = {},
 		ready = false,
+		regionRequests = {},
+		regionTokens = Match.REGIONS_PER_SECOND,
 	}
 	self.players[pid] = p
 	table.insert(self.order, pid)
@@ -250,18 +272,6 @@ function Match.join(self: Match, pid: number, name: string, godAllowed: boolean)
 		end
 	end
 	self:broadcast(joinedMessage(p))
-
-	local log = {}
-	local world = self.world
-	for key, value in self.changed do
-		local x = key % world.sizeX
-		local y = (key // world.sizeX) % world.sizeY
-		local z = key // (world.sizeX * world.sizeY)
-		table.insert(log, { x, y, z, value })
-	end
-	for _, buf in Protocol.encodeBlocks(Protocol.SV_CHANGE_LOG, log) do
-		self:send(pid, buf)
-	end
 end
 
 -- Change a player's shown name (for example when another player shares their display name).
@@ -438,6 +448,18 @@ function Match.receive(self: Match, pid: number, buf: buffer): boolean
 			self:setGod(p, Protocol.rbool(r))
 		elseif kind == Protocol.CL_SAVE_SETTINGS then
 			-- Handled by the Roblox server script (settings storage).
+		elseif kind == Protocol.CL_REGION_REQUEST then
+			local rx, ry = Protocol.ru16(r), Protocol.ru16(r)
+			if rx >= self.regionsX or ry >= self.regionsY then
+				error("region out of range", 0)
+			end
+			local key = rx + self.regionsX * ry
+			if not table.find(p.regionRequests, key) then
+				if #p.regionRequests >= Match.MAX_REGION_REQUESTS then
+					error("too many region requests", 0)
+				end
+				table.insert(p.regionRequests, key)
+			end
 		else
 			error("unknown message", 0)
 		end
@@ -899,7 +921,7 @@ function Match.sendStates(self: Match)
 				end
 			end
 		end
-		for _, buf in Protocol.encodePlayers(self.tick, list) do
+		for _, buf in Protocol.encodePlayers(self.tick, list, self.posScale) do
 			self.out.state(id, buf)
 		end
 	end
@@ -911,8 +933,39 @@ function Match.flushBlocks(self: Match)
 	end
 	local pending = self.pendingBlocks
 	self.pendingBlocks = {}
-	for _, buf in Protocol.encodeBlocks(Protocol.SV_BLOCKS, pending) do
+	for _, buf in Protocol.encodeBlocks(Protocol.SV_BLOCKS, self.tick, pending) do
 		self:broadcast(buf)
+	end
+end
+
+-- The compressed snapshot of a region as it is now, re-encoded only after it changed.
+function Match.regionSnapshot(self: Match, key: number): buffer
+	local version = self.regionVersions[key] or 0
+	local cached = self.regionCache[key]
+	if cached and cached.version == version then
+		return cached.data
+	end
+	local payload = MapPackage.encodeRegion(self.world, key % self.regionsX, key // self.regionsX)
+	local data = self.config.compress(payload)
+	self.regionCache[key] = { version = version, data = data }
+	return data
+end
+
+-- Send requested regions, within each player's rate. Runs after this tick's block changes went
+-- out, so a snapshot holds every change up to and including this tick.
+function Match.serveRegions(self: Match)
+	local refill = Match.REGIONS_PER_SECOND / 60
+	for _, id in self.order do
+		local p = self.players[id]
+		p.regionTokens = math.min(p.regionTokens + refill, Match.REGIONS_PER_SECOND)
+		while #p.regionRequests > 0 and p.regionTokens >= 1 do
+			local key = table.remove(p.regionRequests, 1) :: number
+			p.regionTokens -= 1
+			self:send(
+				id,
+				Protocol.encodeRegion(key % self.regionsX, key // self.regionsX, self.tick, self:regionSnapshot(key))
+			)
+		end
 	end
 end
 
@@ -933,6 +986,7 @@ function Match.step(self: Match)
 	self:stepGrenades()
 	self:recordHistory()
 	self:flushBlocks()
+	self:serveRegions()
 	self:sendStates()
 	if self.tick % 60 == 0 then
 		for key, entry in self.blockDamage do

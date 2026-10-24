@@ -1,6 +1,7 @@
 --!strict
 -- Server entry point: loads the map, creates the remotes, runs the match at 60 Hz and
--- connects Roblox players to it (see `server/hosting`, `net/protocol`).
+-- connects Roblox players to it (see `server/hosting`, `net/protocol`). Players stream map
+-- regions from the match (see `net/sync`).
 
 local DataStoreService = game:GetService("DataStoreService")
 local Players = game:GetService("Players")
@@ -39,12 +40,22 @@ if not source then
 	warn(`map "{GameConfig.map}" is not bundled; loading the test map`)
 	source = maps:WaitForChild("testbed")
 end
-local mapFolder = (source :: Instance):Clone()
-mapFolder.Name = "Map"
 local started = os.clock()
-local world, header = MapLoader.load(mapFolder)
-print(string.format("loaded map %s in %.2f s", header.name, os.clock() - started))
-mapFolder.Parent = ReplicatedStorage
+local world, header = MapLoader.load(source :: Instance)
+local uniform, layered, dense = world:chunkStats()
+print(
+	string.format(
+		"loaded map %s in %.2f s: %.1f MB, %d dense, %d layered and %d uniform chunks",
+		header.name,
+		os.clock() - started,
+		world:memoryBytes() / 1e6,
+		dense,
+		layered,
+		uniform
+	)
+)
+-- Players get the header and overview here, and regions from the match as they need them.
+MapLoader.publish(source :: Instance, header)
 
 -- Match -----------------------------------------------------------------------------------
 
@@ -54,6 +65,7 @@ local idOf: { [Player]: number } = {}
 local match = Match.new(world, header, {
 	mapName = header.name,
 	fogColour = GameConfig.fogColour or header.fogColour,
+	compress = MapLoader.compress,
 }, {
 	state = function(pid, buf)
 		local player = byId[pid]

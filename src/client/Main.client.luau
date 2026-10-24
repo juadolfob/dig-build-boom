@@ -1,6 +1,7 @@
 --!strict
--- Client entry point: loads the map, then each frame samples input at a fixed 60 Hz for the
--- predicted session, and draws the world, players, first-person tool, effects and HUD.
+-- Client entry point: gets the map header, then each frame samples input at a fixed 60 Hz for
+-- the predicted session, and draws the world (streamed in by region around the player),
+-- players, first-person tool, effects and HUD.
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -51,7 +52,7 @@ local session = Session.new({
 	input = function(buf)
 		inputRemote:FireServer(buf)
 	end,
-})
+}, MapLoader.decompress)
 
 local function receive(buf: unknown)
 	if typeof(buf) ~= "buffer" then
@@ -115,16 +116,17 @@ end)
 -- Map -------------------------------------------------------------------------------------
 
 local camera = workspace.CurrentCamera
-local mapFolder = ReplicatedStorage:WaitForChild("Map")
 hud:setLoading("Loading map…")
-local world, header = MapLoader.loadGradually(mapFolder, function(done, total)
-	hud:setLoading(`Loading map: {done} / {total}`)
-end)
-session:setWorld(world)
+local header = MapLoader.published()
+-- Regions around the spawn stream in from the server from here on.
+session:setMap(header)
+local world = assert(session.world)
 hud:setLoading(nil)
 
 local renderer = Renderer.new(world, function(x, y, z)
 	return session:damageAt(x, y, z)
+end, function(rx, ry)
+	return session:isRegionLoaded(rx, ry)
 end)
 local effects = Effects.new()
 local viewModel = ViewModel.new(camera)
@@ -283,9 +285,17 @@ local function frame(dt: number)
 	end
 
 	-- World changes → meshes.
+	local loadedRegions, unloadedRegions = session:takeRegionEvents()
+	for _, r in loadedRegions do
+		renderer:regionLoaded(r[1], r[2])
+	end
+	for _, r in unloadedRegions do
+		renderer:regionUnloaded(r[1], r[2])
+	end
 	for _, c in session:takeChangedBlocks() do
 		renderer:setDamagedCell(c[1], c[2], c[3], session:damageAt(c[1], c[2], c[3]) > 0)
 	end
+	hud:setLoading(if alive and not session:nearbyLoaded() then "Loading the area…" else nil)
 
 	-- Camera.
 	local dx, dy, dz = session:drawPosition()
@@ -308,7 +318,8 @@ local function frame(dt: number)
 			dt
 		)
 	else
-		CameraRig.overview(camera, world, session.now)
+		local focus = session:focusPoints()[1]
+		CameraRig.overview(camera, world, session.now, focus and focus[1], focus and focus[2])
 	end
 	local camX, camY, camZ = Units.fromRoblox(camera.CFrame.Position)
 	renderer:update(camX, camY)
@@ -484,7 +495,7 @@ local function frame(dt: number)
 			then `mesh budget full {renderer.budgetHits}×, first at {renderer.budgetMeshes} meshes, {(renderer.budgetTriangles or 0) // 1000}k tris`
 			else "mesh budget ok"
 		debugText = string.format(
-			"%d fps  ping %d ms\nchunks %d (+%d queued, %d building)  meshes %d  tris %dk  view %d m\n%s\nmesh failures %d %s\nworld %.1f MB, %d split cells\npos %.2f %.2f %.2f  correction %.3f m\nseq %d  pending %d",
+			"%d fps  ping %d ms\nchunks %d (+%d queued, %d building)  meshes %d  tris %dk  view %d m\n%s\nmesh failures %d %s\nworld %.1f MB, %d split cells, %d regions (+%d loading)\npos %.2f %.2f %.2f  correction %.3f m\nseq %d  pending %d",
 			math.floor(fps + 0.5),
 			math.floor(ping + 0.5),
 			loaded,
@@ -498,6 +509,8 @@ local function frame(dt: number)
 			renderer.lastError or "",
 			world:memoryBytes() / 1e6,
 			world:splitCount(),
+			session:loadedRegionCount(),
+			session.inflightCount,
 			session.body.x,
 			session.body.y,
 			session.body.z,

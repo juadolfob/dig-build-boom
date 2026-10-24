@@ -22,11 +22,15 @@ The server SHALL send the map to each client region by region (64 m × 64 m), ea
 ## ADDED Requirements
 
 ### Requirement: Waiting for nearby regions
-After spawning, a client SHALL NOT simulate or send movement until every region within 32 m of its player has loaded, so its prediction never runs on missing ground.
+A client SHALL NOT simulate or send movement while any region within 32 m of its player is missing, so its prediction never runs on missing ground.
 
 #### Scenario: Spawning far from loaded regions
 - **WHEN** a player spawns where no region is loaded yet
 - **THEN** they stay at the spawn point until the nearby regions arrive, then move normally
+
+#### Scenario: Outrunning the streaming
+- **WHEN** a player reaches ground whose region has not arrived yet
+- **THEN** they stop until it arrives, and their position never disagrees with the server's
 
 ### Requirement: Remote position precision
 Positions of other players SHALL be sent with a precision of at least 1/64 m on maps up to 1024 m across and at least 1/32 m on maps up to 2048 m across.

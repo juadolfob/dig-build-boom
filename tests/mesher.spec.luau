@@ -140,4 +140,33 @@ return function(test)
 		end
 		check.near(darkest, 0.7, 1e-9)
 	end)
+
+	test("uniform chunks: buried ones have no faces, exposed ones only outer faces", function()
+		local w = World.new(64, 64, 128)
+		-- Fill the bottom two chunk layers with dirt through whole-cell writes.
+		for cz = 0, 31 do
+			for cy = 0, 31 do
+				for cx = 0, 31 do
+					w:setCell(cx, cy, cz, Block.DIRT)
+				end
+			end
+		end
+		-- Edited chunks are dense; make them uniform, as a loaded package would have them.
+		for ccy = 0, 1 do
+			for ccx = 0, 1 do
+				for ccz = 0, 1 do
+					w:setChunkUniform(w:chunkIndex(ccx, ccy, ccz), Block.DIRT)
+				end
+			end
+		end
+		local _, _, dense = w:chunkStats()
+		check.eq(dense, 0)
+		check.eq(Mesher.build(w, 0, 0, 0).opaque.count, 0, "buried under dirt")
+		local top = Mesher.build(w, 0, 0, 1)
+		check.eq(top.opaque.count, 16 * 16, "one top face per cell under the air")
+		for i = 1, top.opaque.count do
+			check.eq(top.opaque.dir[i], 5, "faces up")
+		end
+		check.eq(Mesher.build(w, 0, 0, 2).opaque.count, 0, "empty air chunk")
+	end)
 end

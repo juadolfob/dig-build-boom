@@ -34,7 +34,7 @@ fn solid(hex: u32) -> Cell {
 
 /// A little per-1 m variation so the grid and distances are easy to read, like AoS maps.
 fn shade(hex: u32, x: i32, y: i32) -> Cell {
-    let v = ((x / 2 * 7 + y / 2 * 13) % 5) as i32 - 2;
+    let v = (x / 2 * 7 + y / 2 * 13) % 5 - 2;
     let c = Rgb::from_hex(hex);
     let f = |ch: u8| (ch as i32 + v * 4).clamp(0, 255) as u8;
     Cell::Solid(Some(Rgb::new(f(c.r), f(c.g), f(c.b))))
@@ -42,7 +42,8 @@ fn shade(hex: u32, x: i32, y: i32) -> Cell {
 
 pub fn generate() -> (World, MapMetadata) {
     let mut w = World::new(WorldSize::new(256, 256, 64)).expect("valid size");
-    w.set_water_level(Some(WATER_LEVEL)).expect("inside the world");
+    w.set_water_level(Some(WATER_LEVEL))
+        .expect("inside the world");
 
     // Ground: dirt with a 1 m grass top (kept 1 m thick so cells stay whole).
     fill(&mut w, (0, 0, 2), (256, 256, GROUND - 2), Cell::DIRT);
@@ -63,7 +64,12 @@ pub fn generate() -> (World, MapMetadata) {
             }
         }
     }
-    fill(&mut w, (140, 20, 6), (220, 100, WATER_LEVEL + 1), Cell::Water);
+    fill(
+        &mut w,
+        (140, 20, 6),
+        (220, 100, WATER_LEVEL + 1),
+        Cell::Water,
+    );
     // Stone quay on the east side, top at 9.5 m (2.0 m above the water).
     for z in 2..19 {
         for y in 16..104 {
@@ -86,22 +92,62 @@ pub fn generate() -> (World, MapMetadata) {
     ];
     for (i, (height, colour)) in walls.iter().enumerate() {
         let x0 = 20 + i as i32 * 12;
-        fill(&mut w, (x0, 150, GROUND), (x0 + 4, 152, GROUND + height), solid(*colour));
+        fill(
+            &mut w,
+            (x0, 150, GROUND),
+            (x0 + 4, 152, GROUND + height),
+            solid(*colour),
+        );
     }
 
     // Stairs of 0.5 m steps (1 m deep) up to a tower platform at 15 m above the ground.
     for i in 0..30 {
         let x0 = 60 + i * 2;
-        fill(&mut w, (x0, 180, GROUND), (x0 + 2, 184, GROUND + i + 1), shade(0xA0522D, x0, 180));
+        fill(
+            &mut w,
+            (x0, 180, GROUND),
+            (x0 + 2, 184, GROUND + i + 1),
+            shade(0xA0522D, x0, 180),
+        );
     }
-    fill(&mut w, (120, 174, GROUND), (132, 190, GROUND + 30), shade(0x707070, 120, 174));
-    fill(&mut w, (120, 174, GROUND + 28), (132, 190, GROUND + 30), shade(0xB0B0B0, 120, 174));
+    fill(
+        &mut w,
+        (120, 174, GROUND),
+        (132, 190, GROUND + 30),
+        shade(0x707070, 120, 174),
+    );
+    fill(
+        &mut w,
+        (120, 174, GROUND + 28),
+        (132, 190, GROUND + 30),
+        shade(0xB0B0B0, 120, 174),
+    );
 
     // House (85–95 m × 75–85 m): 3 m walls with a door, flat roof with an overhang.
-    fill(&mut w, (170, 150, GROUND), (190, 170, GROUND + 6), solid(0xD2B48C));
-    fill(&mut w, (172, 152, GROUND), (188, 168, GROUND + 6), Cell::Air);
-    fill(&mut w, (178, 150, GROUND), (182, 152, GROUND + 5), Cell::Air);
-    fill(&mut w, (166, 146, GROUND + 6), (194, 174, GROUND + 7), solid(0x8B4513));
+    fill(
+        &mut w,
+        (170, 150, GROUND),
+        (190, 170, GROUND + 6),
+        solid(0xD2B48C),
+    );
+    fill(
+        &mut w,
+        (172, 152, GROUND),
+        (188, 168, GROUND + 6),
+        Cell::Air,
+    );
+    fill(
+        &mut w,
+        (178, 150, GROUND),
+        (182, 152, GROUND + 5),
+        Cell::Air,
+    );
+    fill(
+        &mut w,
+        (166, 146, GROUND + 6),
+        (194, 174, GROUND + 7),
+        solid(0x8B4513),
+    );
 
     // Checkerboard of 0.5 m blocks (50–58 m × 60–68 m), one layer above the grass.
     for y in 120..136 {
@@ -112,8 +158,18 @@ pub fn generate() -> (World, MapMetadata) {
     }
 
     // Spawn pads: Blue (team 0) in the west, Green (team 1) in the east.
-    fill(&mut w, (8, 220, GROUND - 2), (32, 244, GROUND), shade(0x3050C8, 8, 220));
-    fill(&mut w, (224, 220, GROUND - 2), (248, 244, GROUND), shade(0x30A040, 224, 220));
+    fill(
+        &mut w,
+        (8, 220, GROUND - 2),
+        (32, 244, GROUND),
+        shade(0x3050C8, 8, 220),
+    );
+    fill(
+        &mut w,
+        (224, 220, GROUND - 2),
+        (248, 244, GROUND),
+        shade(0x30A040, 224, 220),
+    );
 
     w.compact();
     let metadata = MapMetadata {
@@ -145,17 +201,17 @@ pub fn generate() -> (World, MapMetadata) {
 /// Blocks checked by the cross-language test (see `tests/map_package.spec.luau`).
 pub fn probes() -> Vec<BlockPos> {
     vec![
-        BlockPos::new(0, 0, 0),         // floor
-        BlockPos::new(10, 10, GROUND - 1), // grass
-        BlockPos::new(10, 10, GROUND),  // air above the grass
-        BlockPos::new(150, 50, 10),     // water
-        BlockPos::new(150, 50, 5),      // lake bed
-        BlockPos::new(225, 50, 18),     // quay top
-        BlockPos::new(105, 150, GROUND + 9), // top of the 5 m wall
-        BlockPos::new(100, 120, GROUND), // checkerboard white
-        BlockPos::new(101, 120, GROUND), // checkerboard black
+        BlockPos::new(0, 0, 0),               // floor
+        BlockPos::new(10, 10, GROUND - 1),    // grass
+        BlockPos::new(10, 10, GROUND),        // air above the grass
+        BlockPos::new(150, 50, 10),           // water
+        BlockPos::new(150, 50, 5),            // lake bed
+        BlockPos::new(225, 50, 18),           // quay top
+        BlockPos::new(105, 150, GROUND + 9),  // top of the 5 m wall
+        BlockPos::new(100, 120, GROUND),      // checkerboard white
+        BlockPos::new(101, 120, GROUND),      // checkerboard black
         BlockPos::new(126, 180, GROUND + 29), // tower top
-        BlockPos::new(126, 180, 5),     // dirt under the tower
+        BlockPos::new(126, 180, 5),           // dirt under the tower
     ]
 }
 

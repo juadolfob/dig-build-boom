@@ -71,11 +71,13 @@ function CameraRig.update(
 	return { eye = { ex, ey, ez }, camera = { cx, cy, cz }, yaw = yaw, pitch = pitch, thirdPerson = thirdPerson }
 end
 
--- An overview while loading or waiting to spawn.
-function CameraRig.overview(camera: Camera, world: World.World, t: number)
+-- An overview while loading or waiting to spawn: slowly circle a point (m), by default the
+-- map's centre.
+function CameraRig.overview(camera: Camera, world: World.World, t: number, centreX: number?, centreY: number?)
 	camera.CameraType = Enum.CameraType.Scriptable
-	local cx, cy = world.sizeX * 0.25, world.sizeY * 0.25
-	local r = math.min(cx, cy) * 0.8
+	local cx, cy = centreX or world.sizeX * 0.25, centreY or world.sizeY * 0.25
+	-- Within the regions loaded around the point.
+	local r = math.min(world.sizeX * 0.2, world.sizeY * 0.2, 48)
 	local x, y = cx + math.cos(t * 0.05) * r, cy + math.sin(t * 0.05) * r
 	local z = world.sizeZ * 0.5 + 10
 	local yaw = math.atan2(cy - y, cx - x)

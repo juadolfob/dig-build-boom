@@ -61,8 +61,7 @@ local SOLID_MIN = 0x02000000
 local SPLIT = Block.SPLIT
 
 local function solid(world: World.World, x: number, y: number, z: number): boolean
-	local v = world:get(x, y, z)
-	return v >= SOLID_MIN and v < SPLIT
+	return world:isSolid(x, y, z)
 end
 
 -- Corner occlusion, as in BetterSpades (0fps.net's vertex AO).
@@ -163,15 +162,14 @@ local function isOpenFor(value: number, water: boolean): boolean
 	return value < SOLID_MIN or value >= SPLIT
 end
 
--- Value of a 1 m cell with the out-of-bounds rules (split cells keep their marker).
-local function cellAt(world: World.World, cx: number, cy: number, cz: number): number
-	if cx < 0 or cy < 0 or cz < 0 or cx >= world.cellsX or cy >= world.cellsY then
-		return Block.DIRT
+-- Whether a uniform neighbouring chunk (or nil) hides every face toward it.
+local function closes(neighbour: number?, water: boolean): boolean
+	if neighbour == nil then
+		return false
+	elseif water then
+		return neighbour ~= Block.AIR
 	end
-	if cz >= world.cellsZ then
-		return Block.AIR
-	end
-	return world:cellValue(cx, cy, cz)
+	return neighbour >= SOLID_MIN and neighbour < SPLIT
 end
 
 -- Faces of one 0.5 m block at (x, y, z).
@@ -196,7 +194,7 @@ local function meshBlock(
 	local dark = 1 - Mesher.MAX_DAMAGE_DARKEN * math.clamp(damage, 0, 100) / 100
 	for f = 1, 6 do
 		local n = FACES[f].n
-		local other = world:get(x + n[1], y + n[2], z + n[3])
+		local other = world:blockKind(x + n[1], y + n[2], z + n[3])
 		if isOpenFor(other, water) and not (water and other == Block.WATER) then
 			if water then
 				emit(world, data.water, f, x, y, z, 1, rgb, Mesher.FACE_SHADE[f], ox, oy, oz, false)
@@ -224,9 +222,35 @@ function Mesher.build(
 	local cx1 = math.min(cx0 + size, world.cellsX) - 1
 	local cy1 = math.min(cy0 + size, world.cellsY) - 1
 	local cz1 = math.min(cz0 + size, world.cellsZ) - 1
+
+	-- Fast paths: empty and unloaded chunks have nothing; a uniform chunk can only have faces
+	-- on its outer cells, and none at all when every neighbouring chunk closes them.
+	local chunkValue = world:chunkValue(ccx, ccy, ccz)
+	if chunkValue == Block.AIR or chunkValue == World.UNLOADED then
+		return data
+	end
+	local uniform = chunkValue < World.LAYERED
+	if uniform then
+		local water = chunkValue == Block.WATER
+		local open = false
+		for f = 1, 6 do
+			local n = FACES[f].n
+			if not closes(world:chunkUniform(ccx + n[1], ccy + n[2], ccz + n[3]), water) then
+				open = true
+				break
+			end
+		end
+		if not open then
+			return data
+		end
+	end
+
 	for cz = cz0, cz1 do
 		for cy = cy0, cy1 do
 			for cx = cx0, cx1 do
+				if uniform and cx > cx0 and cx < cx1 and cy > cy0 and cy < cy1 and cz > cz0 and cz < cz1 then
+					continue
+				end
 				local value = world:cellValue(cx, cy, cz)
 				if value == Block.AIR then
 					continue
@@ -245,7 +269,7 @@ function Mesher.build(
 				local sun = if water then 1 else Mesher.sunShade(world, bx, by, bz)
 				for f = 1, 6 do
 					local n = FACES[f].n
-					local other = cellAt(world, cx + n[1], cy + n[2], cz + n[3])
+					local other = world:cellKind(cx + n[1], cy + n[2], cz + n[3])
 					if other >= SPLIT then
 						-- Neighbour has detail: emit this face per 0.5 m block where it is open.
 						local face = FACES[f]
@@ -263,7 +287,7 @@ function Mesher.build(
 								if n[3] ~= 0 then
 									z = bz + (if n[3] > 0 then 1 else 0)
 								end
-								local neighbour = world:get(x + n[1], y + n[2], z + n[3])
+								local neighbour = world:blockKind(x + n[1], y + n[2], z + n[3])
 								if isOpenFor(neighbour, water) then
 									if water then
 										emit(world, data.water, f, x, y, z, 1, rgb, Mesher.FACE_SHADE[f], ox, oy, oz, false)

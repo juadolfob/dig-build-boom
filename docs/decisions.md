@@ -13,7 +13,7 @@ Status: ✅ specified · 📝 in an open change · 🗓️ planned change · ⛔
 | P3 | Shared rules | Pure-Luau modules shared by server and client; tested with Lune outside Roblox | 📝 `dev/build` |
 | P4 | Movement and authority | Our own movement simulation, prediction and reconciliation, not Roblox Humanoids or Roblox Server Authority (it can't roll back our voxel world or custom controller state) | 📝 `pivot-to-roblox` design |
 | P5 | World rendering | EditableMesh chunks with baked vertex colours. Needs "Allow Mesh / Image APIs" | 📝 `pivot-to-roblox` design |
-| P6 | World memory | Dense 1 m cells plus half-meter detail only where needed (an AoS map ≈ 64 MiB) | 📝 `world/voxel-grid` |
+| P6 | World memory | ⛔ dense 1 m cells → **sparse 16 m chunks**: uniform, layered (each 1 m layer uniform) or dense (2-bit kinds + colours of cells that differ from the chunk's default), plus half-meter detail only where needed. Mesa: 84 MB → 2.9 MB; a 2 km map 30 MB on the server, about 2.5 MB per player | 📝 `support-large-maps` |
 | P7 | Tooling | Rojo, Lune, StyLua, luau-lsp; Studio playtests for what can't be automated | 📝 `dev/build` |
 
 ## Gameplay
@@ -21,7 +21,7 @@ Status: ✅ specified · 📝 in an open change · 🗓️ planned change · ⛔
 | # | Topic | Decision | Where |
 |---|---|---|---|
 | D1 | Block size | 0.5 m; all values in meters | ✅ `world/voxel-grid` |
-| D2 | World size | 512 × 512 m footprint (1024 × 1024 blocks); height per map, a multiple of 16 m | ✅ `world/voxel-grid` |
+| D2 | World size | ⛔ 512 × 512 m → **up to 2048 × 2048 m × 128 m** (4096 × 4096 × 256 blocks); sizes are multiples of 16 m. Remote positions keep 1/64 m up to 1024 m and 1/32 m up to 2048 m | 📝 `support-large-maps` |
 | D3 | Movement values | Same as AoS 0.75 in meters: walk 8.0, sprint 10.4, sneak/aim 4.0, crouch 2.4 m/s; gravity 32 m/s²; terminal fall 32 m/s; jump ≈ 1.6 m | ✅ `player/movement` |
 | D4 | Step-up | 0.5 m: always automatic, no slowdown. 1.0 m: automatic only when not crouched, halves horizontal speed | ✅ `player/movement` |
 | D5 | Crouch-jump | Same as AoS: uncrouching in the air lowers the feet | ✅ `player/movement` |
@@ -51,7 +51,7 @@ Status: ✅ specified · 📝 in an open change · 🗓️ planned change · ⛔
 | N3 | Transport | ⛔ WebSocket + WebTransport → **Roblox remote events** with binary buffers; inputs sent redundantly over unreliable events | 📝 `net/protocol` |
 | N4 | Max players | Roblox server size, default 32, at most 64; ≤ 50 KB/s per client | 📝 `net/sync` |
 | N5 | Version mismatch | ⛔ → Roblox runs matching versions; publishing doesn't kick running matches | 📝 `net/protocol` |
-| N6 | Map download | ⛔ cache by hash → **map package inside the place** + block-change log on join | 📝 `net/sync`, `world/map-format` |
+| N6 | Map download | ⛔ cache by hash → ⛔ map package replicated + change log on join → **package stays on the server; players stream 64 m regions** (current, edits included) within 200 m, nearest first, and drop them beyond 264 m. Only the header and overview replicate. Movement waits until the ground within 32 m is loaded | 📝 `support-large-maps` (`net/sync`, `world/map-format`) |
 | N7 | Server list | ⛔ → Roblox discovery and matchmaking | 📝 `server/hosting` |
 | N8 | Server mods | Server settings in one configuration module; plugins not planned on Roblox | 📝 `server/hosting` |
 | N9 | Identity | Roblox accounts and display names | 📝 `net/protocol` |

@@ -21,6 +21,7 @@ Protocol.CL_PICK_COLOUR = 13
 Protocol.CL_WORLD_READY = 14
 Protocol.CL_GOD_MODE = 15
 Protocol.CL_SAVE_SETTINGS = 16
+Protocol.CL_REGION_REQUEST = 17
 
 -- Server → client.
 Protocol.SV_STATE = 1
@@ -42,7 +43,8 @@ Protocol.SV_GOD = 33
 Protocol.SV_MESSAGE = 34
 Protocol.SV_FOG = 35
 Protocol.SV_SETTINGS = 36
-Protocol.SV_CHANGE_LOG = 37
+-- 37 was the join-time change log; regions now come from the server with edits included.
+Protocol.SV_REGION = 38
 
 -- Kill causes.
 Protocol.CAUSE_WEAPON = 0
@@ -124,6 +126,15 @@ end
 
 function Protocol.bool(w: Writer, v: boolean)
 	Protocol.u8(w, if v then 1 else 0)
+end
+
+-- A byte string with a u32 length.
+function Protocol.bytes(w: Writer, b: buffer)
+	local n = buffer.len(b)
+	Protocol.u32(w, n)
+	reserve(w, n)
+	buffer.copy(w.buf, w.pos, b, 0, n)
+	w.pos += n
 end
 
 -- The written bytes as a buffer of exactly that length.
@@ -208,6 +219,15 @@ function Protocol.rstr(r: Reader): string
 	local s = buffer.readstring(r.buf, r.pos, n)
 	r.pos += n
 	return s
+end
+
+function Protocol.rbytes(r: Reader): buffer
+	local n = Protocol.ru32(r)
+	need(r, n)
+	local out = buffer.create(n)
+	buffer.copy(out, 0, r.buf, r.pos, n)
+	r.pos += n
+	return out
 end
 
 function Protocol.rbool(r: Reader): boolean
@@ -507,16 +527,25 @@ export type Snapshot = {
 	tool: number,
 }
 
-local POS_SCALE = 64
 local ANGLE_SCALE = 65536 / (2 * math.pi)
 local PITCH_SCALE = 20000
 local VEL_SCALE = 100
 
-local function writeSnapshot(w: Writer, s: Snapshot)
+-- Snapshot positions per metre for a map: 64 up to 1024 m, halved for each doubling beyond.
+function Protocol.positionScale(sizeX: number, sizeY: number, sizeZ: number): number
+	local metres = math.max(sizeX, sizeY, sizeZ) * 0.5
+	local scale = 64
+	while metres * scale > 65536 and scale > 1 do
+		scale //= 2
+	end
+	return scale
+end
+
+local function writeSnapshot(w: Writer, s: Snapshot, scale: number)
 	Protocol.u8(w, s.id)
-	Protocol.u16(w, math.clamp(math.floor(s.x * POS_SCALE + 0.5), 0, 65535))
-	Protocol.u16(w, math.clamp(math.floor(s.y * POS_SCALE + 0.5), 0, 65535))
-	Protocol.u16(w, math.clamp(math.floor(s.z * POS_SCALE + 0.5), 0, 65535))
+	Protocol.u16(w, math.clamp(math.floor(s.x * scale + 0.5), 0, 65535))
+	Protocol.u16(w, math.clamp(math.floor(s.y * scale + 0.5), 0, 65535))
+	Protocol.u16(w, math.clamp(math.floor(s.z * scale + 0.5), 0, 65535))
 	Protocol.u16(w, math.floor((s.yaw % (2 * math.pi)) * ANGLE_SCALE + 0.5) % 65536)
 	Protocol.i16(w, math.clamp(math.floor(s.pitch * PITCH_SCALE + 0.5), -32767, 32767))
 	Protocol.i16(w, math.clamp(math.floor(s.vx * VEL_SCALE + 0.5), -32767, 32767))
@@ -526,12 +555,12 @@ local function writeSnapshot(w: Writer, s: Snapshot)
 	Protocol.u8(w, s.tool)
 end
 
-local function readSnapshot(r: Reader): Snapshot
+local function readSnapshot(r: Reader, scale: number): Snapshot
 	return {
 		id = Protocol.ru8(r),
-		x = Protocol.ru16(r) / POS_SCALE,
-		y = Protocol.ru16(r) / POS_SCALE,
-		z = Protocol.ru16(r) / POS_SCALE,
+		x = Protocol.ru16(r) / scale,
+		y = Protocol.ru16(r) / scale,
+		z = Protocol.ru16(r) / scale,
 		yaw = Protocol.ru16(r) / ANGLE_SCALE,
 		pitch = Protocol.ri16(r) / PITCH_SCALE,
 		vx = Protocol.ri16(r) / VEL_SCALE,
@@ -545,18 +574,20 @@ end
 Protocol.SNAPSHOT_BYTES = 20
 
 -- Player snapshots for one tick, split into messages under the unreliable size limit.
-function Protocol.encodePlayers(tick: number, snapshots: { Snapshot }): { buffer }
-	local perMessage = (Protocol.MAX_UNRELIABLE - 6) // Protocol.SNAPSHOT_BYTES
+-- `scale` is the map's position scale (see `positionScale`), sent along.
+function Protocol.encodePlayers(tick: number, snapshots: { Snapshot }, scale: number): { buffer }
+	local perMessage = (Protocol.MAX_UNRELIABLE - 7) // Protocol.SNAPSHOT_BYTES
 	local out = {}
 	local i = 1
 	repeat
 		local count = math.min(perMessage, #snapshots - i + 1)
-		local w = Protocol.writer(6 + count * Protocol.SNAPSHOT_BYTES)
+		local w = Protocol.writer(7 + count * Protocol.SNAPSHOT_BYTES)
 		Protocol.u8(w, Protocol.SV_PLAYERS)
 		Protocol.u32(w, tick)
+		Protocol.u8(w, scale)
 		Protocol.u8(w, count)
 		for k = i, i + count - 1 do
-			writeSnapshot(w, snapshots[k])
+			writeSnapshot(w, snapshots[k], scale)
 		end
 		table.insert(out, Protocol.finish(w))
 		i += count
@@ -566,10 +597,11 @@ end
 
 function Protocol.decodePlayers(r: Reader): (number, { Snapshot })
 	local tick = Protocol.ru32(r)
+	local scale = math.max(Protocol.ru8(r), 1)
 	local count = Protocol.ru8(r)
 	local list = table.create(count)
 	for k = 1, count do
-		list[k] = readSnapshot(r)
+		list[k] = readSnapshot(r, scale)
 	end
 	return tick, list
 end
@@ -578,15 +610,17 @@ end
 
 export type BlockChange = { number } -- {x, y, z, value}
 
--- Block changes in messages of at most `perMessage` entries.
-function Protocol.encodeBlocks(kind: number, changes: { BlockChange }, perMessage: number?): { buffer }
+-- Block changes made in server tick `tick`, in messages of at most `perMessage` entries.
+-- Players use the tick to order them against region snapshots (see `net/sync`).
+function Protocol.encodeBlocks(kind: number, tick: number, changes: { BlockChange }, perMessage: number?): { buffer }
 	local limit = perMessage or 8000
 	local out = {}
 	local i = 1
 	repeat
 		local count = math.min(limit, #changes - i + 1)
-		local w = Protocol.writer(3 + count * 10)
+		local w = Protocol.writer(7 + count * 10)
 		Protocol.u8(w, kind)
+		Protocol.u32(w, tick)
 		Protocol.u16(w, count)
 		for k = i, i + count - 1 do
 			local c = changes[k]
@@ -601,13 +635,40 @@ function Protocol.encodeBlocks(kind: number, changes: { BlockChange }, perMessag
 	return out
 end
 
-function Protocol.decodeBlocks(r: Reader): { BlockChange }
+function Protocol.decodeBlocks(r: Reader): (number, { BlockChange })
+	local tick = Protocol.ru32(r)
 	local count = Protocol.ru16(r)
 	local list = table.create(count)
 	for k = 1, count do
 		list[k] = { Protocol.ru16(r), Protocol.ru16(r), Protocol.ru16(r), Protocol.ru32(r) }
 	end
-	return list
+	return tick, list
+end
+
+-- Regions ------------------------------------------------------------------------------
+
+function Protocol.encodeRegionRequest(rx: number, ry: number): buffer
+	return Protocol.message(Protocol.CL_REGION_REQUEST, function(w)
+		Protocol.u16(w, rx)
+		Protocol.u16(w, ry)
+	end)
+end
+
+-- A region snapshot: the compressed region payload (see `Shared.MapPackage`) as it was at the
+-- end of server tick `tick`.
+function Protocol.encodeRegion(rx: number, ry: number, tick: number, compressed: buffer): buffer
+	local w = Protocol.writer(13 + buffer.len(compressed))
+	Protocol.u8(w, Protocol.SV_REGION)
+	Protocol.u16(w, rx)
+	Protocol.u16(w, ry)
+	Protocol.u32(w, tick)
+	Protocol.bytes(w, compressed)
+	return Protocol.finish(w)
+end
+
+function Protocol.decodeRegion(r: Reader): (number, number, number, buffer)
+	local rx, ry, tick = Protocol.ru16(r), Protocol.ru16(r), Protocol.ru32(r)
+	return rx, ry, tick, Protocol.rbytes(r)
 end
 
 -- Small helper for one-off event messages: `Protocol.message(type, function(w) ... end)`.

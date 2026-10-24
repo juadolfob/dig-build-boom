@@ -9,6 +9,10 @@
 -- once its editable mesh is destroyed), and the dynamic one is destroyed. When the budget fills
 -- up anyway, the view distance shrinks so the chunks nearest the camera always fit, and grows
 -- again later.
+--
+-- The world streams in by 64 m regions (see `net/sync`): a chunk is only built once its region
+-- and the regions its faces, corner shading and sun shadows read are loaded, and the chunks
+-- around a region are rebuilt when it arrives.
 
 local AssetService = game:GetService("AssetService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -38,6 +42,9 @@ Renderer.GROW_AFTER = 15
 
 local CHUNK = Mesher.CHUNK_CELLS -- 16 m
 local HALF = CHUNK / 2
+local REGION = 64 -- m
+-- The mesher reads 1 m around a chunk, and sun shadows up to 10 m toward −y.
+local MARGIN, SUN_MARGIN = 1, 10
 -- Quad corners lie on the chunk's 0.5 m grid: 0..32 steps per axis.
 local GRID = CHUNK * 2 + 1
 -- makeParts' error when the client's editable-mesh memory budget is full.
@@ -67,6 +74,7 @@ type ChunkState = {
 export type Renderer = typeof(setmetatable(
 	{} :: {
 		world: World.World,
+		hasRegion: (rx: number, ry: number) -> boolean,
 		folder: Folder,
 		chunks: { [number]: ChunkState },
 		queue: { ChunkState },
@@ -93,12 +101,18 @@ export type Renderer = typeof(setmetatable(
 	Renderer
 ))
 
-function Renderer.new(world: World.World, damage: (x: number, y: number, z: number) -> number): Renderer
+-- `hasRegion(rx, ry)` says whether a 64 m region of the world is loaded.
+function Renderer.new(
+	world: World.World,
+	damage: (x: number, y: number, z: number) -> number,
+	hasRegion: (rx: number, ry: number) -> boolean
+): Renderer
 	local folder = Instance.new("Folder")
 	folder.Name = "WebSpadesWorld"
 	folder.Parent = workspace
 	return setmetatable({
 		world = world,
+		hasRegion = hasRegion,
 		folder = folder,
 		chunks = {},
 		queue = {},
@@ -129,6 +143,20 @@ local function columnDistance(cx: number, cy: number, x: number, y: number): num
 	local dx = math.max(0, math.abs((cx + 0.5) * CHUNK - x) - HALF)
 	local dy = math.max(0, math.abs((cy + 0.5) * CHUNK - y) - HALF)
 	return math.sqrt(dx * dx + dy * dy)
+end
+
+-- Whether every region chunk column (cx, cy) reads from is loaded.
+function Renderer.columnReady(self: Renderer, cx: number, cy: number): boolean
+	local w = self.world
+	local maxRx, maxRy = (w.cellsX - 1) // REGION, (w.cellsY - 1) // REGION
+	for ry = math.max(0, (cy * CHUNK - SUN_MARGIN) // REGION), math.min(maxRy, (cy * CHUNK + CHUNK - 1 + MARGIN) // REGION) do
+		for rx = math.max(0, (cx * CHUNK - MARGIN) // REGION), math.min(maxRx, (cx * CHUNK + CHUNK - 1 + MARGIN) // REGION) do
+			if not self.hasRegion(rx, ry) then
+				return false
+			end
+		end
+	end
+	return true
 end
 
 function Renderer.chunkCount(self: Renderer): (number, number)
@@ -447,6 +475,43 @@ function Renderer.buildChunk(self: Renderer, c: ChunkState)
 	end)
 end
 
+-- A region arrived: rebuild the chunks that read from it.
+function Renderer.regionLoaded(self: Renderer, rx: number, ry: number)
+	local per = REGION // CHUNK
+	local maxZ = (self.world.cellsZ - 1) // CHUNK
+	for cy = ry * per - 1, ry * per + per do
+		for cx = rx * per - 1, rx * per + per do
+			for cz = 0, maxZ do
+				local c = self.chunks[chunkKey(cx, cy, cz)]
+				if c then
+					c.version += 1
+					if not c.queued then
+						c.queued = true
+						table.insert(self.queue, c)
+					end
+				end
+			end
+		end
+	end
+end
+
+-- A region was dropped: its chunks show nothing until it loads again.
+function Renderer.regionUnloaded(self: Renderer, rx: number, ry: number)
+	local per = REGION // CHUNK
+	local maxZ = (self.world.cellsZ - 1) // CHUNK
+	for cy = ry * per, ry * per + per - 1 do
+		for cx = rx * per, rx * per + per - 1 do
+			for cz = 0, maxZ do
+				local c = self.chunks[chunkKey(cx, cy, cz)]
+				if c then
+					clearChunk(self, c)
+					c.built = 0
+				end
+			end
+		end
+	end
+end
+
 -- Keep chunks around the camera (meters) loaded and rebuild changed ones within the budget.
 function Renderer.update(self: Renderer, camX: number, camY: number)
 	local w = self.world
@@ -515,7 +580,8 @@ function Renderer.update(self: Renderer, camX: number, camY: number)
 			continue
 		end
 		c.queued = false
-		if self.chunks[c.key] == c and c.built < c.version and not c.building then
+		-- Chunks waiting for regions are queued again when those regions load.
+		if self.chunks[c.key] == c and c.built < c.version and not c.building and self:columnReady(c.cx, c.cy) then
 			self:buildChunk(c)
 		end
 	end

@@ -31,6 +31,7 @@ What dominates a map is a thin, colourful surface: air above, buried dirt below,
 
 The world is split into 16 m chunks of 16 × 16 × 16 cells (1 m each). These are the same chunks the mesher and the Rust tools use. A `chunkValue` buffer holds one u32 per chunk:
 - a **uniform value**: air, water, dirt, or a solid colour;
+- or **LAYERED**, pointing at a shared, read-only pattern of 16 layer values: every horizontal 1 m layer of the chunk is uniform. The floor chunks of every map (dirt under air) and flat ground are layered, so an empty 2 km world costs 16 384 layered chunk values and one 64-byte pattern;
 - or **DENSE**, pointing at a chunk object;
 - or **UNLOADED**, on players only.
 
@@ -45,16 +46,23 @@ A dense chunk is:
 
 Lookups:
 - `isSolid`, `isWater` and the kind of a block need one u32 read from `chunkValue`, then one byte read with a shift. A colour is only needed by the mesher and colour picking; it costs a binary search (about 9 steps for 400 entries).
-- A uniform chunk answers from `chunkValue` alone.
+- A uniform chunk answers from `chunkValue` alone, a layered one with one more read from its pattern.
+- The mesher asks for kinds without colours (`cellKind`, `blockKind`) for faces and corner shading, so it only looks up the colour of the cell it is drawing. It returns nothing for uniform air chunks and for uniform chunks whose neighbouring chunks hide every face, and only looks at the outer cells of other uniform chunks.
 
-Edits: writing to a uniform chunk turns it dense. A colour different from `default` inserts an entry (a shift with `buffer.copy`). A 0.5 m edit splits the cell as before, and a split cell merges back when its 8 blocks agree.
+Edits: writing to a uniform or layered chunk turns it dense. A colour different from `default` inserts an entry (a shift with `buffer.copy`). A 0.5 m edit splits the cell as before, and a split cell merges back when its 8 blocks agree.
 
 Measured: unpacking 2-bit kinds by hand (`readu8`, shift, mask) costs 5 ns in Lune, 4× faster than `buffer.readbits`.
 
-**Memory estimates** (checked by task 1.5):
-- Mesa: about 2 000 dense chunks × about 4.5 KB ≈ 10 MB (was 84 MB).
-- A colourful 2 km map: about 30 000 dense chunks ≈ 100 MB on the server.
-- A player within 264 m holds at most 81 regions, about 10 MB.
+**Memory** (estimated first, then measured in Lune by task 1.5 with `tests/bench/mesh.luau` and `tests/streaming.spec.luau`):
+
+| | Estimate | Measured |
+|---|---|---|
+| Mesa (512 m) on the server | ≈ 10 MB (was 84 MB) | 2.9 MB, 1 615 dense chunks, loaded in 0.02 s |
+| Generated 2 km map on the server | ≈ 100 MB | 30.5 MB, 17 990 dense chunks, loaded in 0.19 s |
+| A player's share of the 2 km map (76 regions within 264 m) | ≈ 10 MB | 2.5 MiB |
+| Empty 2 km world | — | under 1 MiB (16 384 layered chunk values) |
+
+Meshing (Lune, chunks around the map centre): 1.0 ms per chunk on Mesa and the testbed, 0.3 ms on the 2 km map, with identical quads to the version without fast paths.
 
 **Alternatives considered**
 - *Dense u32 or u16 per cell inside each chunk (16 KB or 8 KB):* still 250–500 MB for 2 km, because most of a surface chunk is air or dirt.
@@ -65,9 +73,10 @@ Measured: unpacking 2-bit kinds by hand (`readu8`, shift, mask) costs 5 ns in Lu
 ### 2. Package version 2 uses the in-memory encoding
 
 A region payload (before zstd) lists the region's chunks: z slowest, then y, then x, 4 × 4 chunk columns over the full height. Each chunk is:
-- `u8 tag` (0 uniform, 1 dense);
+- `u8 tag` (0 uniform, 1 dense, 2 layered);
 - uniform: `u32 value`;
-- dense: `u32 default`, `u8[1024] kinds`, `u16 n` + n × (u16 cell, r, g, b), `u16 s` + s × (u16 cell, 8 × u32).
+- layered: 16 × `u32` layer values, bottom first;
+- dense: `u32 default` (`0xFFFFFFFF` for none), `u8[1024] kinds`, `u16 n` + n × (u16 cell, r, g, b), `u16 s` + s × (u16 cell, 8 × u32).
 
 Loading a dense chunk is two `buffer.copy` calls plus allocating its slots in the split pool; nothing loops over cells. The same payload is what the server sends to players (decision 3), so there is one encoder and one decoder.
 
@@ -84,38 +93,40 @@ Metres per pixel is the smallest power of two that keeps the image at 512 pixels
 - **Packages stay in `ServerStorage`.**
   - The server decodes the whole map at start (decompressing each region once).
   - It copies only `header` and `overview` to `ReplicatedStorage.Map`.
-  - Each region keeps a cached encoded snapshot that is current: a world listener bumps the region's version on any edit, and the snapshot is rebuilt and compressed (zstd) on the next request.
+  - Each region keeps a cached encoded snapshot that is current: a world listener bumps the region's version on any edit, and the snapshot is rebuilt and compressed (zstd) on the next request. The cache starts empty, so a region is encoded the first time someone asks for it.
 - **Requests:**
   - a player asks with `CL_REGION_REQUEST (rx, ry)`;
   - the server answers `SV_REGION (rx, ry, tick, compressed payload)`;
-  - at most 8 requests per player per second, and at most 4 outstanding (enforced on both sides).
+  - at most 8 requests per player per second, and at most 4 outstanding (enforced on both sides). The server serves requests at the end of a tick, after that tick's block changes went out, and treats a fifth waiting request or a region outside the map as a malformed message.
 - **Ordering:**
   - `SV_BLOCKS` (and collapses) now carry the tick.
   - A player applies changes for loaded regions and ignores them for unloaded ones.
-  - For a region that is loading, it queues them and applies the ones newer than the snapshot's tick once the snapshot arrives. Reliable remote events arrive in order, so the result equals the server's world.
+  - For a region that is loading, it queues them and applies the ones newer than the snapshot's tick once the snapshot arrives. For a loaded region it ignores changes no newer than its snapshot. Reliable remote events arrive in order, so the result equals the server's world, and it stays equal even if a change were delivered out of order.
 - **Radii:**
   - load within 200 m, the 136 m view plus a 64 m region;
   - unload beyond 264 m, so moving back and forth near the edge doesn't reload regions.
-  - Requests go nearest first. While dead, regions around the team's spawn areas are requested too.
+  - Requests go nearest first. Until the first spawn, and while dead, regions around the team's spawn areas are requested too; while dead, the regions around the player's body stay loaded for the camera.
 - **Readiness:**
   - `CL_WORLD_READY` is sent once the header and overview are loaded.
-  - After spawning, the client neither simulates nor sends inputs until every region within 32 m of the player is loaded. The server only moves a player when inputs arrive, so they simply stand at the spawn point meanwhile.
+  - The client neither simulates nor sends inputs while a region within 32 m of the player is missing: after spawning, and if the player ever outruns the streaming. The server only moves a player when inputs arrive, so they simply stand still meanwhile, and the HUD says the area is loading.
 - **On the client:** unloaded chunks read as air. The renderer only builds chunks whose region and neighbouring regions are loaded, and when a region loads it marks its chunks and the border chunks next to it for rebuilding.
 
 **Why the server sends regions instead of replicating the package:** join time and player memory no longer grow with map size. Edits need no separate change log, and a 2 km package (several MB) never has to replicate. The cost is a few KB of server upload per region crossed: running at 10.4 m/s crosses a 64 m region about every 6 s.
 
 ### 4. Remote positions scale with the map
 
-Snapshots keep u16 positions with scale = 65 535 / (largest map dimension in metres):
+Snapshots keep u16 positions, with a power-of-two scale that fits the largest map dimension into 65 536 steps:
 - 64 per metre for maps up to 1024 m (as today);
-- 32 per metre (3.2 cm) at 2048 m.
+- 32 per metre (3.2 cm) up to 2048 m.
 
-Snapshots are only used for drawing other players. Hits are decided on the server's exact positions.
+Each `SV_PLAYERS` message carries its scale (one byte), so decoding needs no map knowledge. Snapshots are only used for drawing other players. Hits are decided on the server's exact positions.
 
 ### 5. Server and map tools
 
-- The server keeps the compressed region buffers from the package for its cache. Loading Mesa (65 regions) or a 2 km map (1 024 regions) at server start is one zstd decompress and a few buffer copies per region.
-- New Rust command `bigmap <out-dir>`: generates a 2 km map with hills, a lake, roads and a few bridges and towers (bridges also serve falling-block tests). It writes uniform chunks directly, so generation stays fast.
+- Loading Mesa (64 regions) or a 2 km map (1 024 regions) at server start is one zstd decompress and a few buffer copies per region.
+- The exporter and the generator share one chunk encoder that works on 16 m chunks of 1 m cells. It finds uniform and layered chunks, picks each dense chunk's default colour, and compresses regions on every CPU core.
+- New Rust command `bigmap <out-dir>`: generates the 2 km map. It has hills from 6 m to 36 m, lakes below the 12 m water level, rock and snow, a road grid every 256 m with bridges over water, and a hollow tower at each crossing (bridges and towers also serve falling-block tests). Each 1 m column is described as a few vertical segments and written straight into chunks, so the whole package takes under a second.
+- Package sizes: the testbed is 23 KB of text, Mesa 849 KB (including a 110 KB overview), and the 2 km map 4.9 MB in 1 026 files (including a 169 KB overview).
 
 ## Risks / Trade-offs
 

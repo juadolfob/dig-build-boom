@@ -1,6 +1,6 @@
 {
   "format": "webspades-map-package",
-  "version": 1,
+  "version": 2,
   "name": "Testbed",
   "author": "WebSpades",
   "description": "Generated test map for movement, swimming, climbing and building (CC0).",
@@ -12,6 +12,7 @@
   ],
   "waterLevel": 14,
   "regionCells": 64,
+  "chunkCells": 16,
   "spawns": [
     {
       "team": 0,
@@ -53,25 +54,31 @@
       "x": 0,
       "y": 0,
       "parts": 1,
-      "bytes": 525444
+      "bytes": 34016
     },
     {
       "x": 1,
       "y": 0,
       "parts": 1,
-      "bytes": 594564
+      "bytes": 110931
     },
     {
       "x": 0,
       "y": 1,
       "parts": 1,
-      "bytes": 526740
+      "bytes": 39821
     },
     {
       "x": 1,
       "y": 1,
       "parts": 1,
-      "bytes": 531420
+      "bytes": 41213
     }
-  ]
+  ],
+  "overview": {
+    "parts": 1,
+    "width": 128,
+    "height": 128,
+    "metresPerPixel": 1
+  }
 }

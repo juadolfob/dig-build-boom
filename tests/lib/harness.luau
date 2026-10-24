@@ -1,7 +1,9 @@
 --!strict
 -- An in-memory match: a Match and simulated clients (Sessions) exchanging encoded messages
--- with latency and optional loss, ticked at 60 Hz. Used by end-to-end tests.
+-- with latency and optional loss, ticked at 60 Hz. Clients stream the map's regions from the
+-- server like real players. Used by end-to-end tests.
 
+local serde = require("@lune/serde")
 local Block = require("../../src/shared/Block")
 local Match = require("../../src/shared/Match")
 local MapPackage = require("../../src/shared/MapPackage")
@@ -18,6 +20,7 @@ Harness.GROUND = 2.0
 export type Client = {
 	id: number,
 	session: Session.Session,
+	-- The client's copy of the world (set by `load`; regions stream in afterwards).
 	world: World.World,
 	frame: Protocol.Frame,
 	toServer: { { at: number, buf: buffer } },
@@ -39,15 +42,25 @@ local function flatWorld(): World.World
 end
 Harness.flatWorld = flatWorld
 
-local function header(): MapPackage.Header
+local function compress(payload: buffer): buffer
+	return buffer.fromstring(serde.compress("zstd", buffer.tostring(payload)))
+end
+Harness.compress = compress
+
+local function decompress(data: buffer): buffer
+	return buffer.fromstring(serde.decompress("zstd", buffer.tostring(data)))
+end
+Harness.decompress = decompress
+
+local function header(size: { number }?): MapPackage.Header
 	return {
 		format = MapPackage.FORMAT,
-		version = 1,
+		version = MapPackage.VERSION,
 		name = "Flat",
 		author = "",
 		description = "",
 		fogColour = 0x80E8FF,
-		size = { 256, 256, 64 },
+		size = size or { 256, 256, 64 },
 		waterLevel = nil,
 		regionCells = 64,
 		spawns = {
@@ -71,9 +84,10 @@ export type Harness = typeof(setmetatable(
 	Harness
 ))
 
--- `build(world)` may add blocks to the server's map before the match starts.
-function Harness.new(latencyTicks: number?, build: ((w: World.World) -> ())?): Harness
-	local world = flatWorld()
+-- `build(world)` may add blocks to the server's map before the match starts; `world` replaces
+-- the flat 128 m map (spawn areas stay where the flat map has them).
+function Harness.new(latencyTicks: number?, build: ((w: World.World) -> ())?, world: World.World?): Harness
+	local world = world or flatWorld()
 	if build then
 		build(world)
 	end
@@ -85,7 +99,11 @@ function Harness.new(latencyTicks: number?, build: ((w: World.World) -> ())?): H
 		tick = 0,
 		godAllowed = {},
 	}, Harness) :: any
-	self.match = Match.new(world, header(), { mapName = "Flat", fogColour = 0x80E8FF }, {
+	self.match = Match.new(world, header({ world.sizeX, world.sizeY, world.sizeZ }), {
+		mapName = "Flat",
+		fogColour = 0x80E8FF,
+		compress = compress,
+	}, {
 		state = function(pid, buf)
 			self:deliverToClient(pid, buf)
 		end,
@@ -103,14 +121,13 @@ function Harness.deliverToClient(self: Harness, pid: number, buf: buffer)
 	end
 end
 
--- Join a player; their client loads a copy of the server's map as it was at the start
--- (block changes arrive through the change log, like a real join).
+-- Join a player. Their client gets the map's header when `load` is called and then streams
+-- the regions around it from the server, like a real join.
 function Harness.join(self: Harness, id: number, name: string, godAllowed: boolean?): Client
-	local copy = flatWorld()
 	local c: Client = {
 		id = id,
 		session = nil :: any,
-		world = copy,
+		world = nil :: any,
 		frame = Protocol.newFrame(),
 		toServer = {},
 		toClient = {},
@@ -128,16 +145,17 @@ function Harness.join(self: Harness, id: number, name: string, godAllowed: boole
 			end
 			table.insert(c.toServer, { at = self.tick + self.latency, buf = buf })
 		end,
-	})
+	}, decompress)
 	self.clients[id] = c
 	table.insert(self.order, id)
 	self.match:join(id, name, godAllowed == true)
 	return c
 end
 
--- Load the client's world (after the initial messages arrived).
-function Harness.load(self: Harness, c: Client, world: World.World?)
-	c.session:setWorld(world or c.world)
+-- Give the client the map header (after the initial messages arrived).
+function Harness.load(self: Harness, c: Client)
+	c.session:setMap(self.match.header)
+	c.world = c.session.world :: World.World
 end
 
 function Harness.step(self: Harness)

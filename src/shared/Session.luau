@@ -1,11 +1,13 @@
 --!strict
 -- The client's view of a match (see `net/sync`): own-player prediction with replay on every
--- acknowledged state, remote players buffered for interpolation, and every server event
--- turned into state the renderer and HUD read. Pure Luau: the Roblox client script feeds it
--- messages and input frames; Lune tests connect it to a Match in memory.
+-- acknowledged state, remote players buffered for interpolation, the regions of the map around
+-- the player streamed from the server, and every server event turned into state the renderer
+-- and HUD read. Pure Luau: the Roblox client script feeds it messages and input frames; Lune
+-- tests connect it to a Match in memory.
 
 local Block = require("./Block")
 local Grenade = require("./Grenade")
+local MapPackage = require("./MapPackage")
 local Movement = require("./Movement")
 local PlayerSim = require("./PlayerSim")
 local Protocol = require("./Protocol")
@@ -22,6 +24,19 @@ Session.INTERP_TICKS = 6
 Session.SMOOTHING = 0.1
 Session.KILL_FEED_SECONDS = 6
 Session.BLOCK_DAMAGE_SECONDS = 10
+-- Region streaming (metres): load regions within LOAD_RADIUS of the player (or of the team's
+-- spawn areas while waiting to spawn), unload beyond UNLOAD_RADIUS, and only simulate once
+-- everything within READY_RADIUS is loaded.
+Session.LOAD_RADIUS = 200
+Session.UNLOAD_RADIUS = 264
+Session.READY_RADIUS = 32
+Session.MAX_OUTSTANDING = 4
+Session.REQUESTS_PER_SECOND = 8
+Session.REQUEST_TIMEOUT = 10
+
+local REGION_METRES = 64
+-- Region state while its snapshot is on the way (otherwise the snapshot's tick).
+local LOADING = -1
 
 export type Send = {
 	-- Reliable message to the server.
@@ -51,6 +66,8 @@ export type Explosion = { x: number, y: number, z: number, at: number }
 export type Session = typeof(setmetatable(
 	{} :: {
 		send: Send,
+		decompress: (data: buffer) -> buffer,
+		header: MapPackage.Header?,
 		world: World.World?,
 		ready: boolean,
 		backlog: { buffer },
@@ -95,13 +112,28 @@ export type Session = typeof(setmetatable(
 		-- Settings from the server: whether loading worked, and the saved JSON.
 		settings: { ok: boolean, json: string }?,
 		now: number,
+		-- Regions: LOADING or the tick of their snapshot, by key (rx + regionsX × ry); block
+		-- changes received while loading ({tick, x, y, z, value}); requests on the way.
+		regionsX: number,
+		regionsY: number,
+		regions: { [number]: number },
+		regionChanges: { [number]: { { number } } },
+		inflight: { [number]: number },
+		inflightCount: number,
+		requestTokens: number,
+		-- Regions loaded and unloaded since the renderer last asked ({rx, ry}).
+		loadedRegions: { { number } },
+		unloadedRegions: { { number } },
 	},
 	Session
 ))
 
-function Session.new(send: Send): Session
+-- `decompress` undoes the server's region compression (zstd through EncodingService in Roblox).
+function Session.new(send: Send, decompress: (data: buffer) -> buffer): Session
 	local self = setmetatable({
 		send = send,
+		decompress = decompress,
+		header = nil,
 		world = nil,
 		ready = false,
 		backlog = {},
@@ -141,13 +173,26 @@ function Session.new(send: Send): Session
 		changedBlocks = {},
 		settings = nil,
 		now = 0,
+		regionsX = 0,
+		regionsY = 0,
+		regions = {},
+		regionChanges = {},
+		inflight = {},
+		inflightCount = 0,
+		requestTokens = Session.REQUESTS_PER_SECOND,
+		loadedRegions = {},
+		unloadedRegions = {},
 	}, Session)
 	return self
 end
 
--- The map has loaded: apply queued messages and tell the server we're ready to spawn.
-function Session.setWorld(self: Session, world: World.World)
+-- The map header has arrived: make the player's copy of the world (empty until regions stream
+-- in), apply queued messages and tell the server we're ready to spawn.
+function Session.setMap(self: Session, header: MapPackage.Header)
+	local world = MapPackage.newWorld(header, true)
+	self.header = header
 	self.world = world
+	self.regionsX, self.regionsY = MapPackage.regionCounts(world)
 	world:addListener(function(x, y, z, value)
 		table.insert(self.changedBlocks, { x, y, z, value })
 	end)
@@ -253,14 +298,38 @@ function Session.receive(self: Session, buf: buffer)
 			self.pending = {}
 			self.smoothX, self.smoothY, self.smoothZ = 0, 0, 0
 		end
-	elseif kind == Protocol.SV_BLOCKS or kind == Protocol.SV_CHANGE_LOG then
-		for _, c in Protocol.decodeBlocks(r) do
-			if world then
-				world:setRaw(c[1], c[2], c[3], c[4])
-				if not Block.isSolid(c[4]) then
-					self.blockDamage[c[1] + world.sizeX * (c[2] + world.sizeY * c[3])] = nil
+	elseif kind == Protocol.SV_BLOCKS then
+		local tick, changes = Protocol.decodeBlocks(r)
+		if world then
+			-- Loaded regions take changes newer than their snapshot; loading ones keep them for
+			-- when the snapshot arrives; the rest of the map isn't held here.
+			for _, c in changes do
+				local key = c[1] // 128 + self.regionsX * (c[2] // 128)
+				local state = self.regions[key]
+				if state == LOADING then
+					table.insert(self.regionChanges[key], { tick, c[1], c[2], c[3], c[4] })
+				elseif state and tick > state then
+					self:applyChange(world, c[1], c[2], c[3], c[4])
 				end
 			end
+		end
+	elseif kind == Protocol.SV_REGION then
+		local rx, ry, tick, data = Protocol.decodeRegion(r)
+		local key = rx + self.regionsX * ry
+		if self.inflight[key] then
+			self.inflight[key] = nil
+			self.inflightCount -= 1
+		end
+		if world and self.regions[key] == LOADING then
+			MapPackage.loadRegion(world, rx, ry, self.decompress(data))
+			self.regions[key] = tick
+			for _, c in self.regionChanges[key] do
+				if c[1] > tick then
+					self:applyChange(world, c[2], c[3], c[4], c[5])
+				end
+			end
+			self.regionChanges[key] = nil
+			table.insert(self.loadedRegions, { rx, ry })
 		end
 	elseif kind == Protocol.SV_KILLED then
 		local killer = Protocol.ru8(r)
@@ -344,6 +413,164 @@ function Session.receive(self: Session, buf: buffer)
 	end
 end
 
+function Session.applyChange(self: Session, world: World.World, x: number, y: number, z: number, value: number)
+	world:setRaw(x, y, z, value)
+	if not Block.isSolid(value) then
+		self.blockDamage[x + world.sizeX * (y + world.sizeY * z)] = nil
+	end
+end
+
+-- Regions ----------------------------------------------------------------------------------
+
+-- Distance (m) from a point to the nearest point of region (rx, ry).
+local function regionDistance(rx: number, ry: number, px: number, py: number): number
+	local x0, y0 = rx * REGION_METRES, ry * REGION_METRES
+	local dx = math.max(x0 - px, 0, px - (x0 + REGION_METRES))
+	local dy = math.max(y0 - py, 0, py - (y0 + REGION_METRES))
+	return math.sqrt(dx * dx + dy * dy)
+end
+
+-- Where regions are needed: the own player, plus the team's spawn areas until spawned and
+-- while dead.
+function Session.focusPoints(self: Session): { { number } }
+	local points = {}
+	if self.life ~= "waiting" then
+		table.insert(points, { self.body.x, self.body.y })
+	end
+	local world, header = self.world, self.header
+	if self.life ~= "alive" and world and header then
+		local areas = MapPackage.spawnAreas(header, self.team)
+		for _, area in areas do
+			table.insert(points, { (area[1][1] + area[2][1]) / 2, (area[1][2] + area[2][2]) / 2 })
+		end
+		if #areas == 0 then
+			-- Maps without spawn areas spawn teams on the quarter lines.
+			local quarter = if self.team == 0 then 0.25 else 0.75
+			table.insert(points, { world.sizeX * 0.5 * quarter, world.sizeY * 0.25 })
+		end
+	end
+	return points
+end
+
+-- Whether every region within READY_RADIUS of the own player is loaded.
+function Session.nearbyLoaded(self: Session): boolean
+	if not self.world then
+		return false
+	end
+	local px, py, r = self.body.x, self.body.y, Session.READY_RADIUS
+	for ry = math.max(0, (py - r) // REGION_METRES), math.min(self.regionsY - 1, (py + r) // REGION_METRES) do
+		for rx = math.max(0, (px - r) // REGION_METRES), math.min(self.regionsX - 1, (px + r) // REGION_METRES) do
+			if regionDistance(rx, ry, px, py) <= r then
+				local state = self.regions[rx + self.regionsX * ry]
+				if state == nil or state == LOADING then
+					return false
+				end
+			end
+		end
+	end
+	return true
+end
+
+-- Unload far regions, give up on lost requests, and ask for missing regions nearest first.
+function Session.updateRegions(self: Session, dt: number)
+	local world = self.world
+	if not world then
+		return
+	end
+	self.requestTokens = math.min(self.requestTokens + dt * Session.REQUESTS_PER_SECOND, Session.REQUESTS_PER_SECOND)
+	local points = self:focusPoints()
+	local function distance(rx: number, ry: number): number
+		local best = math.huge
+		for _, p in points do
+			best = math.min(best, regionDistance(rx, ry, p[1], p[2]))
+		end
+		return best
+	end
+	for key, state in self.regions do
+		local rx, ry = key % self.regionsX, key // self.regionsX
+		if distance(rx, ry) > Session.UNLOAD_RADIUS then
+			self.regions[key] = nil
+			self.regionChanges[key] = nil
+			if state ~= LOADING then
+				world:unloadRegion(rx, ry)
+				table.insert(self.unloadedRegions, { rx, ry })
+			end
+		end
+	end
+	for key, at in self.inflight do
+		if self.now - at > Session.REQUEST_TIMEOUT then
+			self.inflight[key] = nil
+			self.inflightCount -= 1
+			if self.regions[key] == LOADING then
+				self.regions[key] = nil
+				self.regionChanges[key] = nil
+			end
+		end
+	end
+	if self.inflightCount >= Session.MAX_OUTSTANDING or self.requestTokens < 1 then
+		return
+	end
+	local wanted: { { number } } = {}
+	local seen: { [number]: boolean } = {}
+	local r = Session.LOAD_RADIUS
+	for _, p in points do
+		for ry = math.max(0, (p[2] - r) // REGION_METRES), math.min(self.regionsY - 1, (p[2] + r) // REGION_METRES) do
+			for rx = math.max(0, (p[1] - r) // REGION_METRES), math.min(self.regionsX - 1, (p[1] + r) // REGION_METRES) do
+				local key = rx + self.regionsX * ry
+				if self.regions[key] == nil and not seen[key] then
+					seen[key] = true
+					local d = distance(rx, ry)
+					if d <= r then
+						table.insert(wanted, { key, d })
+					end
+				end
+			end
+		end
+	end
+	table.sort(wanted, function(a, b)
+		return a[2] < b[2]
+	end)
+	for _, entry in wanted do
+		if self.inflightCount >= Session.MAX_OUTSTANDING or self.requestTokens < 1 then
+			break
+		end
+		local key = entry[1]
+		self.regions[key] = LOADING
+		self.regionChanges[key] = {}
+		self.inflight[key] = self.now
+		self.inflightCount += 1
+		self.requestTokens -= 1
+		self.send.event(Protocol.encodeRegionRequest(key % self.regionsX, key // self.regionsX))
+	end
+end
+
+-- Number of loaded regions (for the debug overlay and tests).
+function Session.loadedRegionCount(self: Session): number
+	local n = 0
+	for _, state in self.regions do
+		if state ~= LOADING then
+			n += 1
+		end
+	end
+	return n
+end
+
+-- Whether region (rx, ry) is loaded.
+function Session.isRegionLoaded(self: Session, rx: number, ry: number): boolean
+	if rx < 0 or ry < 0 or rx >= self.regionsX or ry >= self.regionsY then
+		return false
+	end
+	local state = self.regions[rx + self.regionsX * ry]
+	return state ~= nil and state ~= LOADING
+end
+
+-- Take the regions loaded and unloaded since the last call (for the renderer).
+function Session.takeRegionEvents(self: Session): ({ { number } }, { { number } })
+	local loaded, unloaded = self.loadedRegions, self.unloadedRegions
+	self.loadedRegions, self.unloadedRegions = {}, {}
+	return loaded, unloaded
+end
+
 -- Reset to the server's state for the newest acknowledged input and replay the rest.
 function Session.reconcile(self: Session, state: Protocol.OwnState)
 	self.serverTick = math.max(self.serverTick, state.tick)
@@ -379,7 +606,9 @@ end
 -- Apply one 60 Hz input frame to the predicted player. Returns the movement events and tool
 -- action for local feedback (sounds, tracers, recoil).
 function Session.fixedTick(self: Session, frame: Protocol.Frame): (Movement.Events?, Tools.Action?)
-	if self.life ~= "alive" or self.world == nil then
+	-- Without the ground around the player, prediction would differ from the server: wait. The
+	-- server doesn't move a player whose inputs don't arrive.
+	if self.life ~= "alive" or self.world == nil or not self:nearbyLoaded() then
 		return nil, nil
 	end
 	-- Simulate with exactly the angles the server will receive.
@@ -477,6 +706,7 @@ function Session.update(self: Session, dt: number)
 	self.smoothY *= decay
 	self.smoothZ *= decay
 	self.damageFlash = math.max(0, self.damageFlash - dt * 2)
+	self:updateRegions(dt)
 	for i = #self.killFeed, 1, -1 do
 		if self.now - self.killFeed[i].at > Session.KILL_FEED_SECONDS then
 			table.remove(self.killFeed, i)

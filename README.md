@@ -15,9 +15,9 @@ The behaviour is defined spec-first with [OpenSpec](https://github.com/Fission-A
 | `src/common` | Roblox helpers used by both sides (map loading, units) |
 | `src/server` | Server script: remotes, 60 Hz loop, players, settings storage, game configuration |
 | `src/client` | Client scripts: renderer (editable meshes), controls, camera, first-person models, characters, effects, HUD |
-| `maps/` | Map packages (only the generated `testbed` is in git) |
+| `maps/` | Map packages (only the generated `testbed` is in git; generate `bigmap` locally) |
 | `tests/` | Lune tests (run without Roblox) |
-| `crates/tools` | Rust map tools: `.vxl` → `.wsmap`, Roblox map packages, the test map |
+| `crates/tools` | Rust map tools: `.vxl` → `.wsmap`, Roblox map packages, the test map and the 2 km map |
 | `crates/{sim,proto,client,server}` | The frozen Rust + WASM prototype (tag `rust-prototype`) |
 
 ## Tools
@@ -92,3 +92,11 @@ cargo run --release -p webspades-tools -- testbed maps/testbed --summary tests/f
 ```
 
 That regenerates the CC0 test map with its walls, lake, quay, tower and stairs.
+
+```bash
+cargo run --release -p webspades-tools -- bigmap maps/bigmap
+```
+
+That generates the CC0 2 km map (2048 m × 2048 m × 128 m) for big-map tests: hills, lakes, a road grid with bridges and towers. Set `map = "bigmap"` to play it. It is not in git because it is 5 MB of text; it takes about a second to generate.
+
+Map packages are version 2 (see the `support-large-maps` change). Packages exported before that must be exported again. The server keeps the package and sends players the regions around them as they move.

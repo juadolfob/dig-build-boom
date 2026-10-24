@@ -3,7 +3,7 @@
 
 return {
 	-- Map package name under ServerStorage.Maps (see maps/). Falls back to "testbed".
-	map = "testbed",
+	map = "mesa",
 	-- Fog colour override (0xRRGGBB), or nil to use the map's.
 	fogColour = nil :: number?,
 	-- Roblox user ids allowed to use god mode on live servers (always allowed in Studio).

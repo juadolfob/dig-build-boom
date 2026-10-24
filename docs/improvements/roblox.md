@@ -16,13 +16,14 @@ Collected while building the Roblox version (`pivot-to-roblox` and the three cha
 - **View model and character proportions** were drawn from screenshots. Put them side by side with `docs/reference/screenshots/` and tune the numbers at the top of `src/client/ViewModel.luau` and `src/client/Models.luau`.
 
 ## Memory and size
-- **World data uses 4 bytes per 1 m cell** (64 MiB for an AoS map, 84 MB for Mesa at 80 m tall). For phones:
-  - mark uniform 16 m chunks so they need no per-cell storage;
-  - or use 3 bytes per cell.
-- **The change log for late joiners stores every changed block.** On long matches, send changed regions re-encoded (like the map package) instead of one entry per block.
+- Done in `support-large-maps`: sparse chunks (Mesa 84 MB → 2.9 MB) and region streaming, which replaced the change log for late joiners.
+- **Edited chunks stay dense.** A chunk that becomes uniform again (dug out completely, or filled) keeps its 1 KB of kinds until the region is reloaded. Re-check chunks after big edits (grenades, collapses) and turn them back into uniform or layered ones. Files: `src/shared/World.luau`.
+- **Packages are about 20 % bigger than version 1** (Mesa: 739 KB of regions against 604 KB), because colour entries compress worse than dense cells. If place size matters, store colours as separate r, g, b planes or delta-encode cell indices before zstd. Files: `crates/tools/src/roblox.rs`, `src/shared/MapPackage.luau`.
+- **The server's region cache holds one compressed snapshot per region ever requested** (up to about 5 MB for the 2 km map). Drop snapshots nobody asked for in a while if server memory gets tight. Files: `src/shared/Match.luau`.
+- **Measure region streaming in Studio:** join time, regions per second while sprinting, and whether RemoteEvent throttling ever delays snapshots (about 5 KB each).
 
 ## Gameplay still missing
-- Falling blocks (decision D11), the minimap, the scoreboard (Tab), game modes (CTF, territory control), sounds (asset pipeline), restocking at a base.
+- Game modes (CTF, territory control), sounds (asset pipeline), restocking at a base.
 - Blood or hit particles: settle the maturity questionnaire first (see the `pivot-to-roblox` design).
 - Water colour from the map's metadata (currently fixed in `Shared.Mesher`).
 - **Ledge grab reach (3.0 m above the feet) lets players get over walls about 4.6 m tall** with a jump. If walls stop mattering, lower `grabReachAboveHead` or only allow grabs from water. Files: `src/shared/Movement.luau`.

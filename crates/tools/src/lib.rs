@@ -1,5 +1,6 @@
 //! WebSpades command-line tools: map import, inspection, the Roblox map package and the test map.
 
+pub mod bigmap;
 pub mod pqtxt;
 pub mod roblox;
 pub mod testbed;

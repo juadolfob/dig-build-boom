@@ -4,7 +4,9 @@ use std::time::Instant;
 
 use clap::{Parser, Subcommand};
 use webspades_sim::map::MapFile;
-use webspades_tools::{default_output, import_vxl, load_world, roblox, testbed, vxl::ImportOptions};
+use webspades_tools::{
+    bigmap, default_output, import_vxl, load_world, roblox, testbed, vxl::ImportOptions,
+};
 
 #[derive(Parser)]
 #[command(name = "webspades-tools", version, about = "WebSpades map tools")]
@@ -45,6 +47,11 @@ enum Command {
         /// Also write a JSON summary (block counts and probe blocks) for cross-checking.
         #[arg(long)]
         summary: Option<PathBuf>,
+    },
+    /// Generate the 2 km test map as a Roblox package.
+    Bigmap {
+        /// Output folder for the package, for example maps/bigmap.
+        out_dir: PathBuf,
     },
 }
 
@@ -157,6 +164,15 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 println!("wrote {}", path.display());
             }
         }
+        Command::Bigmap { out_dir } => {
+            let started = Instant::now();
+            let map = bigmap::BigMap::generate();
+            println!("generated the terrain in {:.2?}", started.elapsed());
+            let package = map.package()?;
+            package.write(&out_dir)?;
+            report(&package, &out_dir);
+            println!("done in {:.2?}", started.elapsed());
+        }
     }
     Ok(())
 }
@@ -168,13 +184,18 @@ fn write_package(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let package = roblox::export(world, metadata)?;
     package.write(out_dir)?;
+    report(&package, out_dir);
+    Ok(())
+}
+
+fn report(package: &roblox::Package, out_dir: &std::path::Path) {
     println!(
-        "wrote {} ({} files, {:.1} KB of text from {:.1} MB of cells, {} split cells)",
+        "wrote {} ({} files, {:.1} KB of text from {:.1} MB of chunks; {} dense chunks, {} split cells)",
         out_dir.display(),
         package.files.len(),
         package.total_chars() as f64 / 1000.0,
         package.raw_bytes as f64 / 1_000_000.0,
+        package.dense_chunks,
         package.split_cells
     );
-    Ok(())
 }
