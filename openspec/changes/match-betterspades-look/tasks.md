@@ -25,4 +25,4 @@ Verification tags: **[lune]** automated Lune tests · **[check]** StyLua + luau-
 ## 5. Playtests
 
 - [ ] 5.1 Side-by-side with the BetterSpades screenshots in `docs/reference/screenshots/`: rifle, SMG, shotgun, spade, aiming; adjust box lists and offsets **[studio]**
-- [ ] 5.2 Third person: walk, sprint, crouch, swim, hang, climb, die **[studio]**
+- [ ] 5.2 Third person: walk, sprint, crouch, wade, hang, climb, die **[studio]**

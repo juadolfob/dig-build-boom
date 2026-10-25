@@ -1,18 +1,14 @@
 # client/input Specification
 
 ## Purpose
-Defines how players control the client and keep their settings: default keys, mouse capture, protection against browser shortcuts that would close the game, rebinding, and where settings are stored.
+Defines how players control the client and keep their settings: default keys, mouse capture, rebinding, and where settings are stored.
 
 ## Requirements
 
 ### Requirement: Default movement keys
 The default bindings SHALL follow AoS on every platform: W/A/S/D move, Space jumps, Shift sprints, V sneaks and Ctrl crouches.
 
-#### Scenario: Fresh install in Firefox
-- **WHEN** a player who used the browser prototype in Firefox joins the Roblox game for the first time
-- **THEN** crouch is bound to Ctrl
-
-#### Scenario: Native client
+#### Scenario: First join
 - **WHEN** a new player starts the game in the Roblox app
 - **THEN** crouch is bound to Ctrl
 
@@ -41,6 +37,6 @@ Settings (bindings, mouse sensitivity, field of view, volume, graphics and camer
 - **WHEN** a player changes mouse sensitivity, leaves, and later joins a different server
 - **THEN** the new sensitivity is in effect
 
-#### Scenario: Browser storage unavailable
+#### Scenario: Settings storage unavailable
 - **WHEN** Roblox's data storage fails while loading the player's settings
 - **THEN** they play with the defaults and see a message that their settings could not be loaded

@@ -6,11 +6,22 @@ Defines what the player sees on screen while playing: health, ammo, tools, block
 ## Requirements
 
 ### Requirement: Status display
-While alive, the HUD SHALL show the player's health, the current tool, the gun's magazine and reserve (when holding the gun), and the block stock and current colour (when holding blocks).
+While alive, the HUD SHALL show the player's health and the current tool, and depending on the tool held:
+- the gun's magazine and reserve, with the gun;
+- the block stock in 1 m blocks, followed by "+n" when n half-meter units are left over, and the current colour, with blocks;
+- the grenade count, with grenades.
 
 #### Scenario: Ammo after shooting
 - **WHEN** a player with a full rifle fires three shots
 - **THEN** the HUD shows 7 / 50
+
+#### Scenario: Blocks after carving
+- **WHEN** a player with 60 blocks carves three 0.5 m blocks and selects blocks
+- **THEN** the HUD shows 60 +3
+
+#### Scenario: Grenade count
+- **WHEN** a player who has thrown one grenade holds grenades
+- **THEN** the HUD shows 2 next to a grenade icon
 
 ### Requirement: Colour palette
 With the block tool, the HUD SHALL show a palette of colours in the AoS layout. The selected colour SHALL be highlighted, and changing it (arrow keys or the pick key) SHALL update the display right away.
@@ -54,9 +65,13 @@ Every shot by any player SHALL be drawn as a short-lived tracer from the shooter
 - **WHEN** an enemy 40 m away fires an SMG burst
 - **THEN** the local player sees tracers coming from the enemy's position
 
-### Requirement: Placeholder models
-Until real models exist, the held tool SHALL be drawn in first person as a simple voxel shape distinct for each tool and gun, and other players SHALL be drawn as boxes in their team colour with their held tool.
+### Requirement: Game menu
+Pressing F1 or the menu button in the top-left corner SHALL open the WebSpades game menu and free the mouse. It holds the game's own options, including the god mode switch for players allowed to use it. Escape SHALL keep opening Roblox's own menu.
 
-#### Scenario: Holding the spade
-- **WHEN** a player switches to the spade
-- **THEN** a spade-shaped placeholder is drawn in the lower right of their view
+#### Scenario: Opening the menu
+- **WHEN** a player presses F1 during a match
+- **THEN** the game menu opens and the mouse is free
+
+#### Scenario: Closing the menu
+- **WHEN** the menu is open and the player presses F1 again
+- **THEN** the menu closes and the mouse is locked again

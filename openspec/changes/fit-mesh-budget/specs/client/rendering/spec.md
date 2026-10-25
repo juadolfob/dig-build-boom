@@ -1,16 +1,3 @@
-## MODIFIED Requirements
-
-### Requirement: View distance
-The client SHALL show the terrain out to where the fog ends (110 m) horizontally from the camera in every direction, and SHALL NOT draw blocks beyond it. Chunks SHALL be drawn in detail as far as the device's mesh budget allows, nearest and toward the view direction first; every other chunk SHALL be drawn as distant terrain (see Distant terrain).
-
-#### Scenario: Distant block hidden
-- **WHEN** a solid block is 140 m away from the camera
-- **THEN** it is not drawn
-
-#### Scenario: Device budget full
-- **WHEN** the mesh budget can't hold every chunk in view
-- **THEN** the chunks nearest the player and those ahead of them are detailed, and the rest are drawn as distant terrain
-
 ## ADDED Requirements
 
 ### Requirement: Merged faces

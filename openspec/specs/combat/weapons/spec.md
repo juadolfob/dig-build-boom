@@ -63,8 +63,19 @@ Each shot SHALL kick the shooter's view upward by 0.05 rad (rifle), 0.0125 rad (
 - **THEN** their view pitch rises by 0.05 rad, within 10%
 
 ### Requirement: Range
-Bullets SHALL travel instantly up to 128 m (the view distance) and stop at the first solid block or player they hit.
+Bullets SHALL travel instantly up to 128 m (beyond the 110 m view distance) and stop at the first solid block or player they hit.
 
 #### Scenario: Wall stops bullets
 - **WHEN** a player shoots at an enemy standing behind a solid wall
 - **THEN** the wall takes block damage and the enemy takes none
+
+### Requirement: No shooting while running
+While a player runs (holds sprint while moving, and isn't crouching, sneaking or aiming), their gun SHALL NOT fire or aim, and the first-person gun is shown lowered. Other tools are unaffected.
+
+#### Scenario: Firing while running
+- **WHEN** a player holds sprint and forward and presses fire
+- **THEN** no shot is fired
+
+#### Scenario: Aiming stops the run
+- **WHEN** a running player holds aim and fire
+- **THEN** they slow to the aiming speed and the gun fires

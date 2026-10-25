@@ -1,7 +1,7 @@
 # world/voxel-grid Specification
 
 ## Purpose
-Defines the shape of a WebSpades world: block size, coordinate system, world dimensions, chunk layout, what a block can contain (air, solid, water), and the rules for changing blocks.
+Defines the shape of a WebSpades world: block size, coordinate system, world dimensions, chunk layout, what a block can contain (air or a coloured solid; the sea is the indestructible floor), the rules for changing blocks, and how much memory a world may take.
 
 ## Requirements
 
@@ -20,7 +20,7 @@ The world SHALL use a right-handed coordinate system with +Z pointing up, the or
 - **THEN** block (10, 10, 6) sits directly on top of block (10, 10, 5)
 
 ### Requirement: World dimensions
-A world SHALL declare its size in blocks along X, Y and Z, each a multiple of 32. The default footprint SHALL be 1024 × 1024 blocks (512 m × 512 m). Height is chosen per world; the default height SHALL be 128 blocks (64 m).
+A world SHALL declare its size in blocks along X, Y and Z, each a multiple of 32, at most 4096 × 4096 blocks across (2048 m × 2048 m) and 256 blocks tall (128 m). The default footprint SHALL be 1024 × 1024 blocks (512 m × 512 m). Height is chosen per world; the default height SHALL be 128 blocks (64 m).
 
 #### Scenario: Default world size
 - **WHEN** a world is created without explicit dimensions
@@ -34,6 +34,10 @@ A world SHALL declare its size in blocks along X, Y and Z, each a multiple of 32
 - **WHEN** a world is created with a dimension that is not a multiple of 32 blocks
 - **THEN** creation fails with an error naming the invalid dimension
 
+#### Scenario: Largest world
+- **WHEN** a world of 4096 × 4096 × 256 blocks is created
+- **THEN** it is created, and one of 4128 blocks across is rejected
+
 ### Requirement: Chunk layout
 The world SHALL be divided into chunks of 32 × 32 × 32 blocks (16 m per side), each identified by integer chunk coordinates equal to the block coordinates divided by 32 and rounded down.
 
@@ -42,7 +46,7 @@ The world SHALL be divided into chunks of 32 × 32 × 32 blocks (16 m per side),
 - **THEN** the result is chunk (2, 0, 1)
 
 ### Requirement: Block contents
-Each block SHALL be exactly one of: air, solid with a 24-bit RGB colour, or water.
+Each block SHALL be exactly one of: air, or solid with a 24-bit RGB colour.
 
 #### Scenario: Solid block keeps its colour
 - **WHEN** a solid block is placed with colour #7A5C3B
@@ -51,38 +55,6 @@ Each block SHALL be exactly one of: air, solid with a 24-bit RGB colour, or wate
 #### Scenario: Air by default
 - **WHEN** reading a block that was never set
 - **THEN** the result is air
-
-### Requirement: Water level
-A world SHALL have an optional water level: the Z index of the highest water layer. With no water level, the world has no water unless water blocks are placed explicitly.
-
-#### Scenario: World without water
-- **WHEN** a world has no water level and a block below layer 10 is removed
-- **THEN** that block becomes air
-
-### Requirement: Water is static
-Water SHALL NOT spread or flow. Water blocks only appear where the world or map defines them, or where a removed block is filled as described in "Removing blocks next to water".
-
-#### Scenario: Water does not flow into a new pit
-- **WHEN** a pit is dug next to a lake but above the water level
-- **THEN** the pit stays air
-
-### Requirement: Removing blocks next to water
-When a solid block is removed, it SHALL become water if it is at or below the water level and at least one of its six neighbours is water; otherwise it SHALL become air.
-
-#### Scenario: Digging into the lake bed
-- **WHEN** a solid block below the water level, directly under a water block, is removed
-- **THEN** it becomes water
-
-#### Scenario: Sealed underwater pocket
-- **WHEN** a solid block below the water level is removed and none of its six neighbours is water
-- **THEN** it becomes air
-
-### Requirement: Placing blocks in water
-Placing a solid block where there is water SHALL replace the water with that solid block.
-
-#### Scenario: Building a pier
-- **WHEN** a player places a solid block at a water position
-- **THEN** that position becomes solid with the placed colour
 
 ### Requirement: Out-of-bounds reads
 Reading a block outside the world SHALL return air above the top of the world and solid below the bottom or past the horizontal edges, so nothing can leave the world.
@@ -106,6 +78,17 @@ The bottom 1.0 m of the world (block layers z = 0 and z = 1) SHALL always be sol
 - **WHEN** an edit tries to remove block (100, 100, 1)
 - **THEN** the edit is rejected and the block stays solid
 
+### Requirement: Sea at the bottom
+The indestructible floor (see Indestructible floor) SHALL be the sea, as AoS's bottom layer is: solid to stand on, never removable, and shown as water wherever no block covers it. Removing any other block SHALL leave air.
+
+#### Scenario: Digging down to the sea
+- **WHEN** a player digs out every block above the floor somewhere on land
+- **THEN** the bottom of the hole is shown as water and they can stand in it
+
+#### Scenario: No flooding
+- **WHEN** a block next to the open sea is removed
+- **THEN** it becomes air
+
 ### Requirement: Block edits
 Placing or removing a block SHALL change only that block, SHALL be rejected for out-of-bounds positions, and SHALL mark the containing chunk as changed.
 
@@ -118,12 +101,20 @@ Placing or removing a block SHALL change only that block, SHALL be rejected for 
 - **THEN** the edit is rejected and no chunk is reported as changed
 
 ### Requirement: Memory budget
-A 512 m × 512 m × 64 m world SHALL take at most 80 MiB of memory on the server and on each client, plus at most 32 bytes for every 1 m cell whose eight 0.5 m blocks are not all the same.
+World memory SHALL grow with the map's detail, not its volume: a 16 m chunk that is all air, or all solid in one colour, SHALL take no per-cell memory, and any other chunk at most 1 KB plus 5 bytes per solid 1 m cell whose colour differs from the chunk's most common colour, plus at most 32 bytes for every 1 m cell whose eight 0.5 m blocks are not all the same.
 
 #### Scenario: Imported classic map
-- **WHEN** an imported AoS map is loaded
-- **THEN** the world data takes at most 80 MiB
+- **WHEN** an imported AoS map (Mesa, 512 m × 512 m × 64 m) is loaded on the server
+- **THEN** the world data takes at most 16 MiB
 
 #### Scenario: Lots of half-meter building
 - **WHEN** players have broken up 100 000 different 1 m cells into 0.5 m detail
-- **THEN** the world data has grown by at most 3.2 MB
+- **THEN** the world data has grown by at most 3.2 MB plus the chunk overhead of the chunks touched
+
+#### Scenario: Empty sky is free
+- **WHEN** a 2 km × 2 km × 128 m world is created empty
+- **THEN** it takes less than 1 MiB
+
+#### Scenario: A player's share of a big map
+- **WHEN** a player stands anywhere on the generated 2 km test map
+- **THEN** the world data their client holds is at most 24 MiB

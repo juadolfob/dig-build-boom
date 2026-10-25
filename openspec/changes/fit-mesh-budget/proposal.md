@@ -20,7 +20,7 @@ In a Studio playtest on Mesa the world showed as scattered pieces in the sky: th
 _None._
 
 ### Modified Capabilities
-- `client/rendering`: View distance becomes the fog distance, in detail where the budget allows; new requirements Merged faces and Distant terrain.
+- `client/rendering`: new requirements Merged faces and Distant terrain. This change also made View distance the fog distance (110 m), drawn in detail as far as the budget allows. `bake-chunk-meshes` replaced that requirement before this change was archived, and the main specs were synced with both, so this delta no longer carries it.
 
 ## Impact
 

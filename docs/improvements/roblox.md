@@ -9,6 +9,10 @@ Collected while building the Roblox version (`pivot-to-roblox` and the three cha
 - **Lighting look.** Vertex colours are multiplied by Roblox's lighting. Check that the flat Lighting setup in `default.project.json` shows colours as baked. If the `Voxel` technology is retired, switch to whatever keeps flat ambient.
 - **View model and character proportions** were drawn from screenshots. Put them side by side with `docs/reference/screenshots/` and tune the numbers at the top of `src/client/ViewModel.luau` and `src/client/Models.luau`.
 
+## Rendering
+- **Sun shadows can go stale across chunk borders.** A block's sun shadow comes from up to 9 blocks of 1 m up and toward −y (`Mesher.sunShade`), but a block change only rebuilds chunks within 1 m of it (`Renderer.markBlock`). Removing a block can leave a stale shadow (or a missing one when building) on blocks up to 9 m toward +y and below it in the neighbouring chunk, until that chunk is rebuilt for another reason. Fix: also mark the chunks within 9 m toward +y and below. That costs extra rebuilds per edit, so measure it with war mode. Files: `src/client/Renderer.luau`.
+- **Merged faces create T-junctions** (a long edge next to several short ones). If single-pixel cracks show along them in playtests, overlap merged edges by a fraction of a stud (`fit-mesh-budget` design). Files: `src/client/Renderer.luau`.
+
 ## Memory and size
 - Done in `support-large-maps`: sparse chunks (Mesa 84 MB → 2.9 MB) and region streaming, which replaced the change log for late joiners.
 - **Edited chunks stay dense.** A chunk that becomes uniform again (dug out completely, or filled) keeps its 1 KB of kinds until the region is reloaded. Re-check chunks after big edits (grenades, collapses) and turn them back into uniform or layered ones. Files: `src/shared/World.luau`.

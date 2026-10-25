@@ -1,7 +1,7 @@
 --!strict
 -- Visual feedback in the world: tracers, block debris, grenades and explosions, the ghost
--- block and spade previews (see `tools/building`, `tools/spade`), the fog-coloured sky and
--- underwater fog (see `client/rendering`).
+-- block and spade previews (see `tools/building`, `tools/spade`), the fog and the fog-coloured
+-- sky (see `client/rendering`).
 
 local Lighting = game:GetService("Lighting")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")

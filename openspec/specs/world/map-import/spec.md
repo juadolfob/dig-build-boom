@@ -1,7 +1,7 @@
 # world/map-import Specification
 
 ## Purpose
-Lets WebSpades reuse the existing library of Ace of Spades `.vxl` maps by converting them into WebSpades `.wsmap` files at twice the block resolution, keeping each map's real-world size and turning its water layer into real, deeper water.
+Lets WebSpades reuse the existing library of Ace of Spades `.vxl` maps by converting them into WebSpades `.wsmap` files at twice the block resolution, keeping each map's real-world size; AoS's water layer becomes the indestructible floor, shown as the sea.
 
 ## Requirements
 
@@ -24,22 +24,22 @@ Each source voxel SHALL become a 2 × 2 × 2 group of WebSpades blocks with the 
 - **THEN** all eight blocks with x in {20, 21}, y in {40, 41} and the matching two Z layers are solid with colour C
 
 ### Requirement: Vertical layout of imported maps
-The importer SHALL flip AoS's downward Z axis to upward Z and stack, from the bottom up: the 1 m indestructible floor, added water to reach the chosen water depth (default 3.0 m), then the upscaled source map. World height SHALL be rounded up to the next multiple of 32 blocks, with air on top.
+The importer SHALL flip AoS's downward Z axis to upward Z and stack, from the bottom up: the 1 m indestructible floor, made from the AoS water layer (source z = 63), then the upscaled rest of the source map. World height SHALL be rounded up to the next multiple of 32 blocks, with air on top.
 
 #### Scenario: Default layout
-- **WHEN** a map is imported with the default water depth of 3.0 m
-- **THEN** layers 0–1 are floor, layers 2–7 are water (3.0 m), source layer z = 62 becomes layers 8–9, source layer z = 0 becomes layers 132–133, and the world is 160 blocks tall
+- **WHEN** a map is imported
+- **THEN** layers 0–1 are the floor, source layer z = 62 becomes layers 2–3, source layer z = 0 becomes layers 126–127, and the world is 128 blocks tall
 
 #### Scenario: Custom water depth
-- **WHEN** a map is imported with water depth 1.0 m
-- **THEN** exactly 2 block layers of water lie between the floor and the lowest land layer
+- **WHEN** someone wants deeper water under an imported map
+- **THEN** there is no such option: the sea is always the floor
 
 ### Requirement: AoS water layer becomes water
-The bottom source layer (z = 63), which AoS uses as the water surface, SHALL become water blocks forming the top of the added water. The world's water level SHALL be set to its highest water layer.
+The bottom source layer (z = 63), which AoS uses as the water surface, SHALL become the indestructible floor, which the game shows as the sea (see `world/voxel-grid`). Imported worlds SHALL have no water level.
 
 #### Scenario: Sea surface is preserved
-- **WHEN** a map is imported with the default water depth
-- **THEN** layers 6–7 (from source z = 63) are water and the world's water level is 7
+- **WHEN** a source column holds nothing but the water layer
+- **THEN** the imported column is the bare floor, shown as sea
 
 ### Requirement: Colour for hidden voxels
 Solid source voxels that the `.vxl` stores without a colour (hidden interior voxels) SHALL receive a dirt colour chosen by depth, with slight per-block noise, in the style of AoS's dirt gradient.

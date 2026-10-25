@@ -38,5 +38,5 @@ Verification tags: **[lune]** automated Lune tests · **[check]** StyLua + luau-
 
 ## 7. Playtests (including the checks carried over from `pivot-to-roblox`)
 
-- [ ] 7.1 Studio: join, walk, swim, dig, build, shoot on the testbed; two-player local server: kill and respawn **[studio]**
+- [ ] 7.1 Studio: join, walk, wade, dig, build, shoot on the testbed; two-player local server: kill and respawn **[studio]**
 - [ ] 7.2 Studio: Mesa and the 2 km map: join time, region loading while sprinting, frame rate, memory, mesh count **[studio]**

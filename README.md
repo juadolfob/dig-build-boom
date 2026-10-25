@@ -2,19 +2,26 @@
 
 A voxel FPS inspired by Ace of Spades 0.75 (build, dig, shoot), made as a **Roblox experience**. Blocks are 0.5 m, movement and weapons use AoS values in meters, and the server decides positions and hits. The client predicts your movement and the server compensates for lag.
 
-The behaviour is defined spec-first with [OpenSpec](https://github.com/Fission-AI/OpenSpec):
-- current specs: `openspec/specs/`;
-- open changes: `openspec/changes/`;
-- why things are the way they are: [docs/decisions.md](docs/decisions.md).
+## Documentation
+
+| Document | What's in it |
+|---|---|
+| `openspec/specs/` | What the game must do: every requirement with testable scenarios ([OpenSpec](https://github.com/Fission-AI/OpenSpec)), kept in sync with what's built |
+| [docs/architecture/](docs/architecture/README.md) | How it works and why: world and maps, networking, gameplay, rendering, client, workflow |
+| [docs/decisions.md](docs/decisions.md) | Every decision in one line, what it replaced, and where it's specified |
+| [docs/changes.md](docs/changes.md) | Every change so far: why, what, commits, and what's left to playtest |
+| `openspec/changes/` | Open and planned changes with their proposals, designs and tasks (done ones in `archive/`) |
+| [docs/improvements/](docs/improvements/README.md) | What to improve later, including the options compared for drawing more of the world |
+| [docs/reference/](docs/reference/betterspades-vs-webspades.md) | How WebSpades compares with BetterSpades and AoS 0.75 |
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `src/shared` | Pure Luau rules shared by server and client: world, map package, movement (with AoS water and ledge grab), raycasts, tools, grenades, protocol, mesher, the authoritative match, the client session |
+| `src/shared` | Pure Luau rules shared by server and client: world, map package, movement (with AoS water and ledge grabs), raycasts, tools, grenades and craters, falling blocks, protocol, mesher, the authoritative match, the client session |
 | `src/common` | Roblox helpers used by both sides (map loading, units) |
 | `src/server` | Server script: remotes, 60 Hz loop, players, settings storage, game configuration |
-| `src/client` | Client scripts: renderer (editable meshes), controls, camera, first-person models, characters, effects, HUD |
+| `src/client` | Client scripts: renderer (baked and editable chunk meshes), distant terrain, falling blocks, controls, camera, first-person models, characters, effects, HUD |
 | `maps/` | Map packages (only the generated `testbed` is in git; generate `bigmap` locally) |
 | `tests/` | Lune tests (run without Roblox) |
 | `crates/tools` | Rust map tools: `.vxl` → `.wsmap`, Roblox map packages, the test map and the 2 km map |
@@ -100,6 +107,6 @@ That regenerates the CC0 test map with its walls, lake, quay, tower and stairs.
 cargo run --release -p webspades-tools -- bigmap maps/bigmap
 ```
 
-That generates the CC0 2 km map (2048 m × 2048 m × 128 m) for big-map tests: hills, lakes, a road grid with bridges and towers. Set `map = "bigmap"` to play it. It is not in git because it is 5 MB of text; it takes about a second to generate.
+That generates the CC0 2 km map (2048 m × 2048 m × 64 m) for big-map tests: hills, lakes, a road grid with bridges and towers. Set `map = "bigmap"` to play it. It is not in git because it is 5 MB of text; it takes about a second to generate.
 
 Map packages are version 2 (see the `support-large-maps` change). Packages exported before that must be exported again. The server keeps the package and sends players the regions around them as they move.
