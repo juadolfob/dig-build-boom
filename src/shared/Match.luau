@@ -776,7 +776,7 @@ function Match.explode(self: Match, g: Grenade.Grenade)
 			end
 		end
 	end
-	for _, c in Building.craterBlocks(g.x, g.y, g.z) do
+	for _, c in Building.craterBlocks(g.x, g.y, g.z, g.id) do
 		if c[3] >= World.FLOOR_LAYERS and self.world:isSolid(c[1], c[2], c[3]) then
 			self.world:removeBlock(c[1], c[2], c[3])
 			self.blockDamage[blockKey(self.world, c[1], c[2], c[3])] = nil

@@ -60,7 +60,7 @@ do
 	end
 	cells(w, 0, 0, 32, 127, 127, 39, Block.DIRT)
 	c.seeds = {}
-	for _, b in Building.craterBlocks(64.0, 64.0, 40.0) do
+	for _, b in Building.craterBlocks(64.0, 64.0, 40.0, 1) do
 		if w:isSolid(b[1], b[2], b[3]) then
 			w:removeBlock(b[1], b[2], b[3])
 		end

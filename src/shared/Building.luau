@@ -2,6 +2,7 @@
 -- Which blocks building, digging and explosions affect (see `tools/building`, `tools/spade`,
 -- `combat/grenades`). Positions are block coordinates (0.5 m).
 
+local Block = require("./Block")
 local World = require("./World")
 local Ray = require("./Ray")
 
@@ -21,21 +22,49 @@ function Building.alignedCube(x: number, y: number, z: number): { Cell }
 	return cells
 end
 
--- The blocks a grenade removes: the 27 one-meter cells (3 × 3 × 3 m) around the 1 m cell
--- containing the point (x, y, z) in meters.
-function Building.craterBlocks(x: number, y: number, z: number): { Cell }
-	local cx, cy, cz = math.floor(x), math.floor(y), math.floor(z)
-	local cells = table.create(216)
-	for k = cz - 1, cz + 1 do
-		for j = cy - 1, cy + 1 do
-			for i = cx - 1, cx + 1 do
-				for b = 0, 7 do
-					table.insert(cells, { i * 2 + b % 2, j * 2 + (b // 2) % 2, k * 2 + b // 4 })
+-- Crater shape (m): blocks whose centre is within INNER of the explosion always go; out to
+-- OUTER, fewer and fewer go at random. LUMP stretches or shrinks distances per 1 m cell.
+Building.CRATER_INNER = 1.25
+Building.CRATER_OUTER = 2.25
+Building.CRATER_LUMP = 0.15
+
+-- A deterministic value in 0..1 for (seed, x, y, z, salt).
+local function noise(seed: number, x: number, y: number, z: number, salt: number): number
+	local imul = Block.imul
+	local h = bit32.bxor(imul(seed % 0x100000000, 0x9E3779B1), imul(x % 0x100000000, 0x85EBCA77))
+	h = bit32.bxor(h, imul(y % 0x100000000, 0xC2B2AE3D))
+	h = bit32.bxor(h, imul((z * 8 + salt) % 0x100000000, 0x27D4EB2F))
+	h = bit32.bxor(h, bit32.rshift(h, 15))
+	h = imul(h, 0x2C1B3C6D)
+	h = bit32.bxor(h, bit32.rshift(h, 12))
+	h = imul(h, 0x297A2D39)
+	h = bit32.bxor(h, bit32.rshift(h, 15))
+	return h / 4294967296
+end
+
+-- The blocks a grenade exploding at (x, y, z) (meters) removes, at 0.5 m resolution: a rough,
+-- lumpy ball about 3 m across (see `combat/grenades`), different for every `seed` and the same
+-- for the same seed.
+function Building.craterBlocks(x: number, y: number, z: number, seed: number): { Cell }
+	local inner, outer, lump = Building.CRATER_INNER, Building.CRATER_OUTER, Building.CRATER_LUMP
+	local blocks = {}
+	for bz = math.floor((z - outer) / BLOCK), math.floor((z + outer) / BLOCK) do
+		for by = math.floor((y - outer) / BLOCK), math.floor((y + outer) / BLOCK) do
+			for bx = math.floor((x - outer) / BLOCK), math.floor((x + outer) / BLOCK) do
+				local dx, dy, dz = (bx + 0.5) * BLOCK - x, (by + 0.5) * BLOCK - y, (bz + 0.5) * BLOCK - z
+				local d = math.sqrt(dx * dx + dy * dy + dz * dz)
+				if d <= outer then
+					-- Lumps: the distance counts up to LUMP more or less, per 1 m cell.
+					local e = d * (1 + lump * (2 * noise(seed, bx // 2, by // 2, bz // 2, 1) - 1))
+					local keep = (e - inner) / (outer - inner)
+					if e <= inner or noise(seed, bx, by, bz, 2) > keep then
+						table.insert(blocks, { bx, by, bz })
+					end
 				end
 			end
 		end
 	end
-	return cells
+	return blocks
 end
 
 -- Whether a block overlaps a box {minX, minY, minZ, maxX, maxY, maxZ} in meters.

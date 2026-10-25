@@ -13,6 +13,7 @@ Verification tags: **[lune]** automated Lune tests · **[check]** StyLua + luau-
 - [x] 2.2 Grenades: throw from tool actions, flight per tick, explosion damage and crater, broadcasts, kill cause **[check]**
 - [x] 2.3 God mode: permission (Studio or developer list), request handling, damage immunity, refills, "is in god mode" message throttle, tag broadcast **[check]**
 - [x] 2.4 God mode key (G) and Studio playtests starting in god mode (`godModeInStudio`) **[check]**
+- [x] 2.6 Craters at 0.5 m resolution: solid core, random lumpy shell to 2.25 m, seeded per grenade; loose bits fall **[lune]**
 - [x] 2.5 No shooting while running (sprint while moving, unless crouching, sneaking or aiming); the first-person gun lowers with the same rule **[lune]**
 
 ## 3. Client

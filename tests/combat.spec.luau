@@ -115,15 +115,60 @@ return function(test)
 		check.eq(Building.refusal(w, cells, 8, {}), nil)
 	end)
 
-	test("grenade crater: 27 one-meter cells, aligned", function()
-		local blocks = Building.craterBlocks(10.3, 20.7, 5.2)
-		check.eq(#blocks, 216)
-		local minX, maxX = math.huge, -math.huge
-		for _, b in blocks do
-			minX, maxX = math.min(minX, b[1]), math.max(maxX, b[1])
+	test("grenade crater: rough at 0.5 m, solid core, nothing past 2.25 m, about 3 m across", function()
+		local x, y, z = 10.3, 20.7, 5.2
+		local total = 0
+		for seed = 1, 20 do
+			local blocks = Building.craterBlocks(x, y, z, seed)
+			total += #blocks
+			local removed: { [number]: boolean } = {}
+			local cellCounts: { [number]: number } = {}
+			for _, b in blocks do
+				local d = math.sqrt(((b[1] + 0.5) * 0.5 - x) ^ 2 + ((b[2] + 0.5) * 0.5 - y) ^ 2 + ((b[3] + 0.5) * 0.5 - z) ^ 2)
+				check.truthy(d <= Building.CRATER_OUTER, "nothing past the outer radius")
+				removed[b[1] + 1000 * (b[2] + 1000 * b[3])] = true
+				local cell = b[1] // 2 + 1000 * (b[2] // 2 + 1000 * (b[3] // 2))
+				cellCounts[cell] = (cellCounts[cell] or 0) + 1
+			end
+			-- Every block whose centre is well inside the core is gone.
+			local core = Building.CRATER_INNER / (1 + Building.CRATER_LUMP)
+			for bz = 0, 30 do
+				for by = 30, 50 do
+					for bx = 10, 30 do
+						local d = math.sqrt(((bx + 0.5) * 0.5 - x) ^ 2 + ((by + 0.5) * 0.5 - y) ^ 2 + ((bz + 0.5) * 0.5 - z) ^ 2)
+						if d < core then
+							check.truthy(removed[bx + 1000 * (by + 1000 * bz)], "core block removed")
+						end
+					end
+				end
+			end
+			-- Rough at 0.5 m: some 1 m cells are only partly removed.
+			local partial = 0
+			for _, n in cellCounts do
+				if n < 8 then
+					partial += 1
+				end
+			end
+			check.truthy(partial > 10, `{partial} partly removed cells`)
 		end
-		check.eq(minX, 18)
-		check.eq(maxX, 23)
+		-- About as much as AoS's 27 m³ (216 blocks) on average.
+		check.between(total / 20, 170, 240, "average blocks per crater")
+	end)
+
+	test("grenade craters differ from one grenade to the next, and repeat for the same one", function()
+		local a = Building.craterBlocks(10, 10, 10, 1)
+		local b = Building.craterBlocks(10, 10, 10, 2)
+		local again = Building.craterBlocks(10, 10, 10, 1)
+		local function key(list: { { number } }): string
+			local parts = {}
+			for _, c in list do
+				table.insert(parts, `{c[1]},{c[2]},{c[3]}`)
+			end
+			table.sort(parts)
+			return table.concat(parts, ";")
+		end
+		check.truthy(key(a) ~= key(b), "different grenades, different craters")
+		check.eq(key(a), key(again), "same grenade, same crater")
 	end)
 
 	test("grenade bounces off the ground at 0.36 of its speed", function()

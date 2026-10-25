@@ -53,11 +53,18 @@ When the fuse ends, each enemy and the thrower SHALL take 4096 / d² damage, whe
 - **THEN** the teammate takes no damage
 
 ### Requirement: Crater
-The explosion SHALL remove every removable block in the 27 one-meter cells (3 × 3 × 3 m, 6 × 6 × 6 blocks) centred on the 1 m cell containing the grenade, using the normal removal rules. Blocks removed by grenades SHALL return no stock.
+The explosion SHALL remove blocks at 0.5 m resolution around the exact explosion point, using the normal removal rules: every removable block whose centre is within 1.25 m, give or take 15 % per 1 m cell so the crater is lumpy, and beyond that, out to 2.25 m, a random share that shrinks to none at 2.25 m, so the edge is rough. Blocks removed by grenades SHALL return no stock.
 
 #### Scenario: Blowing a hole in a wall
 - **WHEN** a grenade explodes against a 4 m thick wall
-- **THEN** a 3 m × 3 m × 3 m hole aligned to the 1 m grid appears, and the floor layers stay
+- **THEN** a rough hole about 3 m across appears, with crumbled 0.5 m edges, and the floor layers stay
+
+### Requirement: Crater variety
+Each grenade's crater SHALL be different, and the same on every client. On average a crater SHALL remove about as much as AoS's 3 m × 3 m × 3 m (170–240 blocks).
+
+#### Scenario: No two craters alike
+- **WHEN** two grenades explode at the same spot of two identical walls
+- **THEN** the holes differ in their edges and lumps
 
 ### Requirement: Everyone sees grenades
 Every client SHALL see each thrown grenade fly, bounce and explode at the position the server reports, and the HUD SHALL show the local player's grenade count while they hold grenades.
