@@ -18,6 +18,6 @@ Verification tags: **[lune]** automated Lune tests · **[check]** StyLua + luau-
 
 ## 4. Playtest
 
-- [ ] 4.1 Studio on Mesa: the whole view in detail in every direction, no budget warnings, boxes only while loading; frame rate before and after **[studio]**
+- [x] 4.1 Studio on Mesa: the whole view in detail in every direction, no budget warnings, boxes only while loading; frame rate (recorded in `docs/improvements/view-distance-options.md`) **[studio]**
 - [ ] 4.2 Digging and grenades: holes show at once, and the changed chunks are baked about 8 s later (overlay: editable triangles back to 0) **[studio]**
 - [ ] 4.3 Walking away on the 2 km map and back: parked chunks shown again without rebuilding; session storage size **[studio]**

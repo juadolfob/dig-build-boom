@@ -32,7 +32,11 @@ Before (Studio playtest on Mesa, `fit-mesh-budget`):
 - the learned capacity sat at 61 000 triangles;
 - in a few minutes the budget refused about 150 builds, and Roblox logged about 260 "Failed to create EditableMesh" errors.
 
-After: to measure in the `bake-chunk-meshes` playtest (task 4.1).
+After (Studio playtest on Mesa, 2026-10-25, measured through the Studio MCP server):
+- 247 chunk parts baked and 8 editable (chunks changed in the last few seconds), and no boxes shown;
+- detail to the edge of the fog in every direction: about 118 m ahead, 127 m to the sides, 117 m behind (part centres);
+- no budget refusals or "Failed to create EditableMesh" errors in the log;
+- 54 fps over a 2 s sample (Studio, Roblox's default 60 fps cap).
 
 ## Options not taken
 
