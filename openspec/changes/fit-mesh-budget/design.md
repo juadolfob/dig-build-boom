@@ -53,6 +53,34 @@ Merged quads create T-junctions (a long edge next to several short ones). If sin
 
 Linear fog reaches the fog colour at 110 m (`Effects.FOG_END`); chunks whose nearest point is further away are invisible, so they aren't kept.
 
+### 4. Detail where the player looks
+
+`Shared.ViewPlan` ranks every chunk in view by an effective distance: its real distance when it is within 40 m or inside a 75° half-angle cone around the view direction (wider than the 51° half-angle of a 70° 16:9 view, so turning a little shows detail), and 2.5 times it otherwise. Chunks are kept in that order while their triangles (from their last meshing, 400 if never meshed) fit the capacity; the first that doesn't fit ends the list, so a nearer chunk never loses to a farther one. Chunks within 40 m and empty chunks are always kept. Built chunks rank as if 15 % nearer, so the edge of the cone doesn't flicker between built and evicted.
+
+On Mesa the near circle plus the cone is about half of the 110 m circle's area, so about 37 000 of the 74 000 triangles: the view ahead fits in detail to 110 m with room for building and busier spots.
+
+### 5. Distant terrain outside the budget
+
+Everything not drawn in detail is drawn as boxes (`Shared.TopSurface`, `client/FarTerrain`):
+- each 2 m cell of a 16 m column becomes the top of its highest 1 m column, coloured like its top block rounded to 4 bits per channel (the bare floor is the sea);
+- it reaches down to the lowest neighbouring top, so steps and cliffs show their sides, but not past the solid run under its top, so a bridge deck stays a deck;
+- equal neighbouring cells merge into rectangles.
+
+The boxes are clones of one MeshPart on a 12-triangle fixed-size cube whose faces carry the BetterSpades face shading in grey; each clone's `Color` tints it. Measured on the 110 m view: about 4 000 boxes on Mesa and the 2 km map, 2 300 on the testbed (24–36 per column). They cost nothing from the editable-mesh budget, so the whole circle is always covered: turning around shows the coarse shape at once while detail is rebuilt nearest first.
+
+If the cube can't be made, plain Parts are used (no face shading).
+
+### 6. A learned capacity instead of a shrinking circle
+
+The renderer keeps kept-mesh triangles under a capacity: 60 000 at first; when the budget refuses a mesh, what is kept minus 2 000; every 20 s without a refusal, while chunks are left out, 4 000 more. Each plan evicts the chunks that no longer fit. Chunks being built at once follow the free capacity: 1, plus 1 per 10 000 free, at most 4.
+
+**Alternatives considered:** horizon (occlusion) culling ranks hidden chunks lower, but gains depend on the terrain and it pops when cresting a hill; flat shading and 4-bit colours on distant detailed chunks save 15 % on Mesa but need rebuilds as the camera moves. Both can be added to the ranking later.
+
+## Risks
+
+- **Box shading relies on `Color` tinting the cube's vertex colours,** as the chunk renderer assumes when it sets its parts' colour to white. To check in a Studio playtest; the plain-part fallback loses only the shading.
+- **Pop-in of detail** behind the player after turning, softened by the boxes and the fog.
+
 ## Later
 
 - **Dynamic pages:** a full dynamic mesh (19 800 triangles for ~10 000 of budget) is twice as efficient as fixed-size copies. Packing chunks into up to 7 dynamic meshes edited in place would allow ~140 000 triangles, at the cost of in-place face removal and bounds handling. Worth it if bigger views or busier maps need it.

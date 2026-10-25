@@ -10,8 +10,10 @@
 -- mesh that the chunk keeps (a MeshPart goes blank once its editable mesh is destroyed), and
 -- the dynamic one is destroyed; fewer chunks are built at once as the budget fills, and faces
 -- are merged first (without changing the picture) so the same view needs fewer triangles.
--- When the budget fills up anyway, the view distance shrinks so the chunks nearest the camera
--- always fit, and grows again later.
+-- The budget still can't hold the whole view, so chunks are ranked (`Shared.ViewPlan`): near
+-- the camera and toward where it looks first, behind it last. They are kept in that order while
+-- their triangles fit a capacity learned from the budget (lowered when it fills up, probed
+-- upward now and then); the rest are evicted and `client/FarTerrain` draws them as boxes.
 --
 -- The world streams in by 64 m regions (see `net/sync`): a chunk is only built once its region
 -- and the regions its faces, corner shading and sun shadows read are loaded, and the chunks
@@ -22,6 +24,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Mesher = require(Shared:WaitForChild("Mesher"))
+local ViewPlan = require(Shared:WaitForChild("ViewPlan"))
 local World = require(Shared:WaitForChild("World"))
 local Common = ReplicatedStorage:WaitForChild("Common")
 local Units = require(Common:WaitForChild("Units"))
@@ -43,9 +46,20 @@ Renderer.IN_FLIGHT_STEPS = { 25000, 40000 }
 Renderer.WATER_TRANSPARENCY = 0.3
 -- Quads per mesh: EditableMesh allows 20 000 triangles.
 Renderer.MAX_QUADS = 9900
--- After the mesh memory budget filled up, try a wider view again this long after the last
--- change (s).
-Renderer.GROW_AFTER = 15
+-- Triangles of kept meshes to aim for before the budget is known, the least to fall back to,
+-- and how the capacity is probed upward (s without a budget failure, triangles per step).
+Renderer.START_CAPACITY = 60000
+Renderer.MIN_CAPACITY = 15000
+Renderer.PROBE_AFTER = 20
+Renderer.PROBE_STEP = 4000
+-- Assumed triangles of a chunk that was never meshed (the average on Mesa after merging).
+Renderer.GUESS_TRIANGLES = 400
+-- Built chunks rank as if this much nearer, so chunks at the edge of the view cone don't flip
+-- between built and evicted as the camera turns.
+Renderer.KEEP_BIAS = 0.85
+-- Re-plan after the view turned this much (radians) or this long (s).
+Renderer.REPLAN_TURN = math.rad(10)
+Renderer.REPLAN_AFTER = 1
 
 local CHUNK = Mesher.CHUNK_CELLS -- 16 m
 local HALF = CHUNK / 2
@@ -76,6 +90,11 @@ type ChunkState = {
 	-- After a failed build, don't retry before this time (os.clock()).
 	retryAt: number,
 	triangles: number,
+	-- Triangles the chunk had when last meshed (nil if never), its distance and rank (m).
+	lastTriangles: number?,
+	dist: number,
+	eff: number,
+	wanted: boolean,
 }
 
 export type Renderer = typeof(setmetatable(
@@ -88,22 +107,25 @@ export type Renderer = typeof(setmetatable(
 		inFlight: number,
 		damage: (x: number, y: number, z: number) -> number,
 		damagedCells: { [number]: boolean },
-		lastCentre: { number },
-		-- Camera position at the last update (m).
-		camX: number,
-		camY: number,
-		-- View distance that fits the mesh memory budget (m), at most VIEW_DISTANCE.
-		viewLimit: number,
-		-- When the budget last filled up or the view last grew (os.clock()).
-		settledAt: number,
+		-- Camera position and facing at the last plan, and when it was made.
+		planX: number,
+		planY: number,
+		planFx: number,
+		planFy: number,
+		plannedAt: number,
+		-- Triangles of kept meshes that fit the budget (learned), and when it last changed.
+		capacity: number,
+		capacityChangedAt: number,
+		-- Chunks in view that don't fit (drawn as distant terrain).
+		unwanted: number,
+		-- Farthest detailed chunk toward the view and away from it (m), for the overlay.
+		detailFront: number,
+		detailBehind: number,
 		failures: number,
 		lastError: string?,
 		triangles: number,
 		meshCount: number,
 		budgetHits: number,
-		-- Meshes and triangles alive the first time the budget filled up.
-		budgetMeshes: number?,
-		budgetTriangles: number?,
 	},
 	Renderer
 ))
@@ -126,18 +148,21 @@ function Renderer.new(
 		inFlight = 0,
 		damage = damage,
 		damagedCells = {},
-		lastCentre = { math.huge, math.huge },
-		camX = 0,
-		camY = 0,
-		viewLimit = Renderer.VIEW_DISTANCE,
-		settledAt = 0,
+		planX = math.huge,
+		planY = math.huge,
+		planFx = 1,
+		planFy = 0,
+		plannedAt = 0,
+		capacity = Renderer.START_CAPACITY,
+		capacityChangedAt = os.clock(),
+		unwanted = 0,
+		detailFront = 0,
+		detailBehind = 0,
 		failures = 0,
 		lastError = nil,
 		triangles = 0,
 		meshCount = 0,
 		budgetHits = 0,
-		budgetMeshes = nil,
-		budgetTriangles = nil,
 	}, Renderer)
 end
 
@@ -378,31 +403,18 @@ local function clearChunk(self: Renderer, c: ChunkState)
 	c.parts, c.meshes = {}, {}
 end
 
--- The mesh memory budget is full while building chunk `c`. Shrink the view to drop the
--- farthest ring of built chunks (or the ring of `c`, if no built chunk is farther), so the
--- chunks nearest the camera always find room. `update` widens the view again later.
+-- The mesh memory budget was full while building chunk `c`: what is kept now is about all
+-- that fits, so that becomes the capacity, and the plan drops the lowest-ranked chunks.
 local function budgetFull(self: Renderer, c: ChunkState)
 	local now = os.clock()
 	self.budgetHits += 1
-	self.settledAt = now
-	if self.budgetMeshes == nil then
-		self.budgetMeshes, self.budgetTriangles = self.meshCount, self.triangles
+	local capacity = math.max(Renderer.MIN_CAPACITY, self.triangles - 2000)
+	if capacity < self.capacity then
+		warn(`mesh budget full at {self.meshCount} meshes, {self.triangles // 1000}k triangles: keeping {capacity // 1000}k`)
+		self.capacity = capacity
 	end
-	local far = columnDistance(c.cx, c.cy, self.camX, self.camY)
-	for _, other in self.chunks do
-		if #other.parts > 0 then
-			far = math.max(far, columnDistance(other.cx, other.cy, self.camX, self.camY))
-		end
-	end
-	local limit = math.max(0, far - 0.5)
-	if limit < self.viewLimit then
-		self.viewLimit = limit
-		-- Re-plan on the next update: unloading the far ring frees its meshes.
-		self.lastCentre = { math.huge, math.huge }
-		warn(
-			`mesh memory budget full at {self.meshCount} meshes, {self.triangles // 1000}k triangles: view distance {math.floor(limit)} m`
-		)
-	end
+	self.capacityChangedAt = now
+	self.plannedAt = 0
 	c.retryAt = now + 0.2 + 0.3 * math.random()
 end
 
@@ -415,6 +427,15 @@ function Renderer.buildChunk(self: Renderer, c: ChunkState)
 	end)
 	data.opaque = Mesher.merge(data.opaque)
 	data.water = Mesher.merge(data.water)
+	local triangles = (data.opaque.count + data.water.count) * 2
+	c.lastTriangles = triangles
+	-- Meshed bigger than planned and it doesn't fit: leave it to the distant terrain until the
+	-- next plan (chunks within NEAR always try).
+	if c.dist > ViewPlan.NEAR and self.triangles - c.triangles + triangles > self.capacity then
+		c.wanted = false
+		self.plannedAt = 0
+		return
+	end
 	self.inFlight += 1
 	c.building = true
 	task.spawn(function()
@@ -521,74 +542,135 @@ function Renderer.regionUnloaded(self: Renderer, rx: number, ry: number)
 	end
 end
 
--- How many chunks may be built at once: each build holds a dynamic mesh that costs budget, so
--- fewer as the kept meshes fill it.
+-- How many chunks may be built at once: each build holds a dynamic mesh that costs ~10 000
+-- triangles of budget, so one, plus one more per 10 000 of free capacity.
 function Renderer.allowedInFlight(self: Renderer): number
-	local steps = Renderer.IN_FLIGHT_STEPS
-	if self.triangles < steps[1] then
-		return Renderer.MAX_IN_FLIGHT
-	elseif self.triangles < steps[2] then
-		return 2
-	end
-	return 1
+	local free = self.capacity - self.triangles
+	return math.clamp(1 + free // 10000, 1, Renderer.MAX_IN_FLIGHT)
 end
 
--- Keep chunks around the camera (meters) loaded and rebuild changed ones within the budget.
-function Renderer.update(self: Renderer, camX: number, camY: number)
-	local w = self.world
-	self.camX, self.camY = camX, camY
-	-- A while after the mesh memory budget last filled up, try a wider view again.
-	if self.viewLimit < Renderer.VIEW_DISTANCE and os.clock() - self.settledAt > Renderer.GROW_AFTER then
-		self.viewLimit = math.min(Renderer.VIEW_DISTANCE, self.viewLimit + CHUNK)
-		self.settledAt = os.clock()
-		self.lastCentre = { math.huge, math.huge }
+-- Whether chunk column (cx, cy) is fully drawn in detail (every chunk of it built and kept).
+function Renderer.columnDetailed(self: Renderer, cx: number, cy: number): boolean
+	local maxZ = (self.world.cellsZ - 1) // CHUNK
+	for cz = 0, maxZ do
+		local c = self.chunks[chunkKey(cx, cy, cz)]
+		if not c or c.built == 0 then
+			return false
+		end
 	end
-	-- Re-plan loaded chunks when the camera moved more than 4 m (or the view changed).
-	if math.abs(camX - self.lastCentre[1]) + math.abs(camY - self.lastCentre[2]) > 4 then
-		self.lastCentre = { camX, camY }
-		local view = math.min(Renderer.VIEW_DISTANCE, self.viewLimit)
-		local maxX, maxY, maxZ = w.cellsX // CHUNK - 1, w.cellsY // CHUNK - 1, (w.cellsZ - 1) // CHUNK
-		local wanted = {}
-		for cx = math.max(0, math.floor((camX - view) / CHUNK)), math.min(maxX, math.floor((camX + view) / CHUNK)) do
-			for cy = math.max(0, math.floor((camY - view) / CHUNK)), math.min(maxY, math.floor((camY + view) / CHUNK)) do
-				if columnDistance(cx, cy, camX, camY) <= view then
-					for cz = 0, maxZ do
-						local key = chunkKey(cx, cy, cz)
-						wanted[key] = true
-						if not self.chunks[key] then
-							local c: ChunkState = {
-								key = key,
-								cx = cx,
-								cy = cy,
-								cz = cz,
-								parts = {},
-								meshes = {},
-								version = 1,
-								built = 0,
-								queued = true,
-								building = false,
-								retryAt = 0,
-								triangles = 0,
-							}
-							self.chunks[key] = c
-							table.insert(self.queue, c)
-						end
+	return true
+end
+
+-- Rank every chunk in view and decide which get detail (see the header). Chunks that no longer
+-- fit are evicted; the distant terrain draws them.
+function Renderer.plan(self: Renderer, camX: number, camY: number, fx: number, fy: number)
+	local w = self.world
+	local view = Renderer.VIEW_DISTANCE
+	local maxX, maxY, maxZ = w.cellsX // CHUNK - 1, w.cellsY // CHUNK - 1, (w.cellsZ - 1) // CHUNK
+	local present: { [number]: boolean } = {}
+	for cx = math.max(0, math.floor((camX - view) / CHUNK)), math.min(maxX, math.floor((camX + view) / CHUNK)) do
+		for cy = math.max(0, math.floor((camY - view) / CHUNK)), math.min(maxY, math.floor((camY + view) / CHUNK)) do
+			local dist = columnDistance(cx, cy, camX, camY)
+			if dist <= view then
+				local eff = ViewPlan.effectiveDistance(cx, cy, camX, camY, fx, fy)
+				for cz = 0, maxZ do
+					local key = chunkKey(cx, cy, cz)
+					present[key] = true
+					local c = self.chunks[key]
+					if not c then
+						c = {
+							key = key,
+							cx = cx,
+							cy = cy,
+							cz = cz,
+							parts = {},
+							meshes = {},
+							version = 1,
+							built = 0,
+							queued = false,
+							building = false,
+							retryAt = 0,
+							triangles = 0,
+							lastTriangles = nil,
+							dist = dist,
+							eff = eff,
+							wanted = false,
+						}
+						self.chunks[key] = c
 					end
+					c.dist, c.eff = dist, eff
 				end
 			end
 		end
-		for key, c in self.chunks do
-			if not wanted[key] then
+	end
+	local list: { ChunkState } = {}
+	for key, c in self.chunks do
+		if present[key] then
+			table.insert(list, c)
+		else
+			clearChunk(self, c)
+			self.chunks[key] = nil
+		end
+	end
+	local function rank(c: ChunkState): number
+		return if c.built > 0 then c.eff * Renderer.KEEP_BIAS else c.eff
+	end
+	table.sort(list, function(a, b)
+		local ra, rb = rank(a), rank(b)
+		if ra ~= rb then
+			return ra < rb
+		end
+		return a.cz < b.cz
+	end)
+	local costs, distances = table.create(#list, 0), table.create(#list, 0)
+	for i, c in list do
+		costs[i] = c.lastTriangles or Renderer.GUESS_TRIANGLES
+		distances[i] = c.dist
+	end
+	local keep = ViewPlan.fit(costs, distances, self.capacity)
+	local queue: { ChunkState } = {}
+	self.unwanted, self.detailFront, self.detailBehind = 0, 0, 0
+	for i, c in list do
+		c.wanted = keep[i]
+		c.queued = false
+		if c.wanted then
+			if c.eff == c.dist then
+				self.detailFront = math.max(self.detailFront, c.dist)
+			else
+				self.detailBehind = math.max(self.detailBehind, c.dist)
+			end
+			if c.built < c.version and not c.building then
+				c.queued = true
+				table.insert(queue, c)
+			end
+		else
+			self.unwanted += 1
+			if c.built > 0 and not c.building then
+				-- Evicted: its budget goes to better-ranked chunks; rebuilt if wanted again.
 				clearChunk(self, c)
-				self.chunks[key] = nil
+				c.built = 0
 			end
 		end
-		-- Nearest chunks first (sorted once per re-plan; new marks are appended).
-		table.sort(self.queue, function(a, b)
-			local da = ((a.cx + 0.5) * CHUNK - camX) ^ 2 + ((a.cy + 0.5) * CHUNK - camY) ^ 2
-			local db = ((b.cx + 0.5) * CHUNK - camX) ^ 2 + ((b.cy + 0.5) * CHUNK - camY) ^ 2
-			return da < db
-		end)
+	end
+	self.queue = queue
+	self.planX, self.planY, self.planFx, self.planFy = camX, camY, fx, fy
+	self.plannedAt = os.clock()
+end
+
+-- Keep the chunks around the camera (m; facing the horizontal unit vector (fx, fy)) planned,
+-- and build wanted ones within the time budget.
+function Renderer.update(self: Renderer, camX: number, camY: number, fx: number, fy: number)
+	local now = os.clock()
+	-- Now and then try a bigger capacity while chunks are left out.
+	if self.unwanted > 0 and now - self.capacityChangedAt > Renderer.PROBE_AFTER then
+		self.capacity += Renderer.PROBE_STEP
+		self.capacityChangedAt = now
+		self.plannedAt = 0
+	end
+	local moved = math.abs(camX - self.planX) + math.abs(camY - self.planY) > 4
+	local turned = fx * self.planFx + fy * self.planFy < math.cos(Renderer.REPLAN_TURN)
+	if moved or turned or now - self.plannedAt > Renderer.REPLAN_AFTER then
+		self:plan(camX, camY, fx, fy)
 	end
 
 	local started = os.clock()
@@ -603,7 +685,13 @@ function Renderer.update(self: Renderer, camX: number, camY: number)
 		end
 		c.queued = false
 		-- Chunks waiting for regions are queued again when those regions load.
-		if self.chunks[c.key] == c and c.built < c.version and not c.building and self:columnReady(c.cx, c.cy) then
+		if
+			self.chunks[c.key] == c
+			and c.wanted
+			and c.built < c.version
+			and not c.building
+			and self:columnReady(c.cx, c.cy)
+		then
 			self:buildChunk(c)
 		end
 	end

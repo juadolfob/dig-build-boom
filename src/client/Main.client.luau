@@ -25,6 +25,7 @@ local Characters = require(script.Parent:WaitForChild("Characters"))
 local Controls = require(script.Parent:WaitForChild("Controls"))
 local Effects = require(script.Parent:WaitForChild("Effects"))
 local FallingBlocks = require(script.Parent:WaitForChild("FallingBlocks"))
+local FarTerrain = require(script.Parent:WaitForChild("FarTerrain"))
 local Hud = require(script.Parent:WaitForChild("Hud"))
 local Renderer = require(script.Parent:WaitForChild("Renderer"))
 local Settings = require(script.Parent:WaitForChild("Settings"))
@@ -131,6 +132,11 @@ end, function(rx, ry)
 end)
 local effects = Effects.new()
 local falling = FallingBlocks.new()
+local farTerrain = FarTerrain.new(world, function(rx, ry)
+	return session:isRegionLoaded(rx, ry)
+end)
+-- Last horizontal facing of the camera (sim axes), kept when it looks straight up or down.
+local facingX, facingY = 1, 0
 local viewModel = ViewModel.new(camera)
 local characters = Characters.new(Match.TEAM_COLOURS)
 
@@ -293,12 +299,15 @@ local function frame(dt: number)
 	local loadedRegions, unloadedRegions = session:takeRegionEvents()
 	for _, r in loadedRegions do
 		renderer:regionLoaded(r[1], r[2])
+		farTerrain:regionLoaded(r[1], r[2])
 	end
 	for _, r in unloadedRegions do
 		renderer:regionUnloaded(r[1], r[2])
+		farTerrain:regionUnloaded(r[1], r[2])
 	end
 	for _, c in session:takeChangedBlocks() do
 		renderer:setDamagedCell(c[1], c[2], c[3], session:damageAt(c[1], c[2], c[3]) > 0)
+		farTerrain:markBlock(c[1], c[2])
 	end
 	hud:setLoading(if alive and not session:nearbyLoaded() then "Loading the area…" else nil)
 
@@ -331,7 +340,15 @@ local function frame(dt: number)
 		falling:add(world, collapse, camX, camY)
 	end
 	falling:update(dt)
-	renderer:update(camX, camY)
+	local look = camera.CFrame.LookVector
+	local flat = math.sqrt(look.X * look.X + look.Z * look.Z)
+	if flat > 0.05 then
+		facingX, facingY = look.X / flat, -look.Z / flat
+	end
+	renderer:update(camX, camY, facingX, facingY)
+	farTerrain:update(camX, camY, function(cx, cy)
+		return renderer:columnDetailed(cx, cy)
+	end)
 	effects:fog(session.fogColour, camera.CFrame.Position)
 
 	-- First-person tool.
@@ -495,9 +512,15 @@ local function frame(dt: number)
 	if settings.debug then
 		local loaded, queued = renderer:chunkCount()
 		local ping = (Players.LocalPlayer :: Player):GetNetworkPing() * 1000
-		local budget = if renderer.budgetMeshes
-			then `mesh budget full {renderer.budgetHits}×, first at {renderer.budgetMeshes} meshes, {(renderer.budgetTriangles or 0) // 1000}k tris`
-			else "mesh budget ok"
+		local budget = string.format(
+			"detail to %d m ahead, %d m behind; %d chunks as boxes (%d parts); capacity %dk, budget full %d×",
+			math.floor(renderer.detailFront),
+			math.floor(renderer.detailBehind),
+			renderer.unwanted,
+			farTerrain.partCount,
+			renderer.capacity // 1000,
+			renderer.budgetHits
+		)
 		debugText = string.format(
 			"%d fps  ping %d ms\nchunks %d (+%d queued, %d building)  meshes %d  tris %dk  view %d m\n%s\nmesh failures %d %s\nworld %.1f MB, %d split cells, %d regions (+%d loading)\npos %.2f %.2f %.2f  correction %.3f m\nseq %d  pending %d",
 			math.floor(fps + 0.5),
@@ -507,7 +530,7 @@ local function frame(dt: number)
 			renderer.inFlight,
 			renderer.meshCount,
 			renderer.triangles // 1000,
-			math.floor(math.min(renderer.viewLimit, Renderer.VIEW_DISTANCE)),
+			Renderer.VIEW_DISTANCE,
 			budget,
 			renderer.failures,
 			renderer.lastError or "",
