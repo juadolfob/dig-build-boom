@@ -63,32 +63,19 @@ return function(test)
 		check.eq(w:placeBlock(2000, 0, 10, 0xFFFFFF), World.EDIT_OUT_OF_BOUNDS)
 	end)
 
-	test("digging into the lake bed floods, sealed pockets don't", function()
+	test("removed blocks become air: the water is the floor, digging never floods", function()
 		local w = World.new(64, 64, 32)
-		w.waterLevel = 9
-		for x = 0, 63 do
-			for y = 0, 63 do
-				for z = 2, 5 do
-					w:setRaw(x, y, z, Block.DIRT)
-				end
-				for z = 6, 9 do
-					w:setRaw(x, y, z, Block.WATER)
-				end
-			end
-		end
-		local _, new = w:removeBlock(20, 20, 5)
-		check.eq(new, Block.WATER, "under water")
-		local _, sealed = w:removeBlock(30, 30, 3)
-		check.eq(sealed, Block.AIR, "sealed pocket")
+		w:setRaw(20, 20, 2, Block.DIRT)
+		local _, new = w:removeBlock(20, 20, 2)
+		check.eq(new, Block.AIR)
+		check.truthy(w:isSolid(20, 20, 1), "the floor (the sea) stays")
 	end)
 
-	test("water surface and top blocks of a column", function()
+	test("top blocks of a column", function()
 		local w = World.new(64, 64, 64)
 		for z = 2, 9 do
 			w:setRaw(5, 5, z, Block.WATER)
 		end
-		check.eq(w:waterSurface(5, 5, 3), 5.0)
-		check.eq(w:waterSurface(5, 5, 10), nil)
 		check.eq((w:topBlock(5, 5)), 9)
 		check.eq(w:topSolid(5, 5), 1, "the floor under the water")
 		w:setRaw(6, 6, 50, Block.solid(0x123456))
@@ -109,7 +96,6 @@ return function(test)
 
 	test("random edits match a simple reference model", function()
 		local w = World.new(96, 96, 64)
-		w.waterLevel = 12
 		local ref: { [number]: number } = {}
 		local function key(x: number, y: number, z: number): number
 			return x + 96 * (y + 96 * z)

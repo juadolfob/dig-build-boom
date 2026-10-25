@@ -39,10 +39,4 @@ function PlayerSim.step(
 	return events, action
 end
 
--- Whether a body is swimming (feet in water and not standing on ground), for animation.
-function PlayerSim.swimming(world: World.World, body: Movement.Body): boolean
-	return not body.grounded
-		and world:isWater(math.floor(body.x / 0.5), math.floor(body.y / 0.5), math.floor((body.z + 0.3) / 0.5))
-end
-
 return PlayerSim

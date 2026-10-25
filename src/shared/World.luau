@@ -86,7 +86,6 @@ type WorldData = {
 	splitCapacity: number,
 	splitHigh: number,
 	freeSplits: { number },
-	waterLevel: number?,
 	listeners: { ChangeListener },
 }
 
@@ -136,7 +135,6 @@ function World.new(sx: number, sy: number, sz: number, unloaded: boolean?): Worl
 		splitCapacity = 64,
 		splitHigh = 0,
 		freeSplits = {},
-		waterLevel = nil,
 		listeners = {},
 	}
 	local world = setmetatable(self, World)
@@ -726,24 +724,9 @@ function World.placeBlock(self: World, x: number, y: number, z: number, rgb: num
 	return nil
 end
 
--- What a removed block becomes: water if it is at or below the water level and touches water;
--- otherwise air.
+-- What a removed block becomes: always air. Water is the indestructible bottom layer of the
+-- world (as in AoS), so digging never floods.
 function World.removedValue(self: World, x: number, y: number, z: number): number
-	local level = self.waterLevel
-	if
-		level ~= nil
-		and z <= level
-		and (
-			self:blockKind(x + 1, y, z) == WATER
-			or self:blockKind(x - 1, y, z) == WATER
-			or self:blockKind(x, y + 1, z) == WATER
-			or self:blockKind(x, y - 1, z) == WATER
-			or self:blockKind(x, y, z + 1) == WATER
-			or self:blockKind(x, y, z - 1) == WATER
-		)
-	then
-		return WATER
-	end
 	return AIR
 end
 
@@ -763,19 +746,6 @@ function World.removeBlock(self: World, x: number, y: number, z: number): (strin
 end
 
 -- Queries ----------------------------------------------------------------------------------
-
--- Top of the water column containing block (x, y, z), in meters, or nil if that block isn't
--- water.
-function World.waterSurface(self: World, x: number, y: number, z: number): number?
-	if self:get(x, y, z) ~= WATER then
-		return nil
-	end
-	local top = z
-	while top + 1 < self.sizeZ and self:get(x, y, top + 1) == WATER do
-		top += 1
-	end
-	return (top + 1) * 0.5
-end
 
 -- The highest block in column (x, y) that is not air (water counts), and its value; skips
 -- uniform air chunks 16 m at a time. Returns -1 if the column is empty or unloaded.

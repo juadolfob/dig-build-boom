@@ -147,64 +147,34 @@ fn parse_column(bytes: &[u8], out: &mut [Voxel]) -> Result<usize, ColumnError> {
     }
 }
 
-/// Options for [`import`].
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ImportOptions {
-    /// Total water depth in meters, including the AoS water layer. At least 1.0, multiple of 0.5.
-    pub water_depth_m: f32,
-}
-
-impl Default for ImportOptions {
-    fn default() -> Self {
-        Self { water_depth_m: 3.0 }
-    }
-}
+/// Options for [`import`] (none yet; kept so callers don't change when one is added).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ImportOptions {}
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum ImportError {
-    InvalidWaterDepth(f32),
-}
+pub enum ImportError {}
 
 impl core::fmt::Display for ImportError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            ImportError::InvalidWaterDepth(d) => write!(
-                f,
-                "water depth {d} m is invalid: it must be at least 1.0 m and a multiple of 0.5 m"
-            ),
-        }
+    fn fmt(&self, _: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match *self {}
     }
 }
 
 impl std::error::Error for ImportError {}
 
-/// Where each source layer ends up in the WebSpades world.
+/// Where each source layer ends up in the WebSpades world. The AoS water layer (z = 63) is the
+/// indestructible floor (block layers 0–1), which the game draws as the sea; source z = 62 lands
+/// on layers 2–3 and the top source layer (z = 0) on layers 126–127.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Layout {
-    /// Water layers in total, including the two from AoS z = 63.
-    pub water_layers: i32,
     pub height: u32,
 }
 
 impl Layout {
-    pub fn new(options: ImportOptions) -> Result<Self, ImportError> {
-        let blocks = options.water_depth_m / webspades_sim::BLOCK_SIZE;
-        let too_shallow = options.water_depth_m.is_nan() || options.water_depth_m < 1.0;
-        if too_shallow || blocks.fract() != 0.0 {
-            return Err(ImportError::InvalidWaterDepth(options.water_depth_m));
-        }
-        let water_layers = blocks as i32;
-        let needed = FLOOR_LAYERS + water_layers + 2 * (VXL_HEIGHT as i32 - 1);
+    pub fn new(_: ImportOptions) -> Result<Self, ImportError> {
+        let needed = FLOOR_LAYERS + 2 * (VXL_HEIGHT as i32 - 1);
         let height = (needed as u32).div_ceil(CHUNK_SIZE as u32) * CHUNK_SIZE as u32;
-        Ok(Self {
-            water_layers,
-            height,
-        })
-    }
-
-    /// Highest water layer.
-    pub fn water_level(self) -> i32 {
-        FLOOR_LAYERS + self.water_layers - 1
+        Ok(Self { height })
     }
 
     /// The cell at WebSpades `z` for a source column `column` (AoS z order).
@@ -212,11 +182,7 @@ impl Layout {
         if z < FLOOR_LAYERS {
             return Cell::DIRT;
         }
-        if z <= self.water_level() {
-            return Cell::Water;
-        }
-        let from_land_bottom = (z - self.water_level() - 1) / 2;
-        let source_z = VXL_HEIGHT as i32 - 2 - from_land_bottom;
+        let source_z = VXL_HEIGHT as i32 - 2 - (z - FLOOR_LAYERS) / 2;
         if source_z < 0 {
             return Cell::Air;
         }
@@ -233,9 +199,6 @@ pub fn import(map: &VxlMap, options: ImportOptions) -> Result<World, ImportError
     let layout = Layout::new(options)?;
     let size = WorldSize::new((VXL_SIZE * 2) as u32, (VXL_SIZE * 2) as u32, layout.height);
     let mut world = World::new(size).expect("import dimensions are always valid");
-    world
-        .set_water_level(Some(layout.water_level()))
-        .expect("water level is inside the world");
 
     let [cx, cy, cz] = size.chunks();
     for chunk_z in 0..cz as i32 {
@@ -359,50 +322,38 @@ mod tests {
     #[test]
     fn default_layout() {
         let layout = Layout::new(ImportOptions::default()).unwrap();
-        assert_eq!(layout.height, 160);
-        assert_eq!(layout.water_level(), 7);
+        assert_eq!(layout.height, 128);
 
         let world = imported(ImportOptions::default());
-        assert_eq!(world.size(), WorldSize::new(1024, 1024, 160));
+        assert_eq!(world.size(), WorldSize::new(1024, 1024, 128));
         let at = |z| world.block(BlockPos::new(100, 100, z));
+        // The AoS water layer is the floor; source z = 62 → layers 2–3 (hidden voxel → dirt).
         assert!(at(0).is_solid() && at(1).is_solid());
-        for z in 2..=7 {
-            assert_eq!(at(z), Block::Water, "z = {z}");
-        }
-        // Source z = 62 → layers 8–9 (hidden voxel → dirt), source z = 40/41 grass at the top.
-        assert!(at(8).is_solid() && at(9).is_solid());
-        let grass_bottom = 8 + 2 * (62 - 41);
+        assert!(at(2).is_solid() && at(3).is_solid());
+        let grass_bottom = 2 + 2 * (62 - 41);
         assert_eq!(at(grass_bottom), Block::Solid(GRASS));
-        assert_eq!(at(8 + 2 * (62 - 40) + 1), Block::Solid(GRASS));
-        assert_eq!(at(8 + 2 * (62 - 39)), Block::Air);
-        assert_eq!(world.water_level(), Some(7));
+        assert_eq!(at(2 + 2 * (62 - 40) + 1), Block::Solid(GRASS));
+        assert_eq!(at(2 + 2 * (62 - 39)), Block::Air);
+        assert_eq!(world.water_level(), None);
     }
 
     #[test]
-    fn top_source_layer_lands_at_132() {
+    fn top_source_layer_lands_at_126() {
         let bytes = uniform_map(&simple_column(0, 0, GRASS));
         let world = import(&VxlMap::parse(&bytes).unwrap(), ImportOptions::default()).unwrap();
         let at = |z| world.block(BlockPos::new(0, 1, z));
-        assert_eq!(at(132), Block::Solid(GRASS));
-        assert_eq!(at(133), Block::Solid(GRASS));
-        assert_eq!(at(134), Block::Air);
+        assert_eq!(at(126), Block::Solid(GRASS));
+        assert_eq!(at(127), Block::Solid(GRASS));
     }
 
     #[test]
-    fn custom_water_depth() {
-        let world = imported(ImportOptions { water_depth_m: 1.0 });
-        let at = |z| world.block(BlockPos::new(3, 3, z));
-        assert_eq!(at(2), Block::Water);
-        assert_eq!(at(3), Block::Water);
-        assert!(at(4).is_solid());
-        assert_eq!(world.water_level(), Some(3));
-    }
-
-    #[test]
-    fn invalid_water_depth() {
-        for d in [0.5, 1.25, f32::NAN] {
-            assert!(Layout::new(ImportOptions { water_depth_m: d }).is_err());
-        }
+    fn open_sea_is_the_bare_floor() {
+        // A column that is only the AoS water layer (air down to z = 62).
+        let bytes = uniform_map(&simple_column(63, 63, Rgb::from_hex(0x2040A0)));
+        let world = import(&VxlMap::parse(&bytes).unwrap(), ImportOptions::default()).unwrap();
+        let at = |z| world.block(BlockPos::new(7, 7, z));
+        assert!(at(1).is_solid());
+        assert_eq!(at(2), Block::Air);
     }
 
     #[test]
@@ -416,7 +367,7 @@ mod tests {
             }
         }
         let world = import(&VxlMap::parse(&bytes).unwrap(), ImportOptions::default()).unwrap();
-        let z0 = 8 + 2 * (62 - 50);
+        let z0 = 2 + 2 * (62 - 50);
         for (x, y, z) in [
             (20, 40, z0),
             (21, 41, z0 + 1),
@@ -444,12 +395,12 @@ mod tests {
 
     #[test]
     fn buried_voxel_gets_dirt_colour() {
+        // Grass lies on layers 44–47; everything between the floor and the grass is hidden.
         let world = imported(ImportOptions::default());
-        let deep = world.cell(BlockPos::new(5, 5, 20));
-        assert_eq!(world.cell(BlockPos::new(5, 5, 48)), Cell::DIRT);
-        assert_eq!(deep, Cell::DIRT);
+        assert_eq!(world.cell(BlockPos::new(5, 5, 20)), Cell::DIRT);
+        assert_eq!(world.cell(BlockPos::new(5, 5, 40)), Cell::DIRT);
         let a = world.block(BlockPos::new(5, 5, 10));
-        let b = world.block(BlockPos::new(5, 5, 48));
+        let b = world.block(BlockPos::new(5, 5, 40));
         assert!(a.is_solid() && b.is_solid());
         assert_ne!(a, b);
     }

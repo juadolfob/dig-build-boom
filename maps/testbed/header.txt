@@ -10,7 +10,7 @@
     256,
     64
   ],
-  "waterLevel": 14,
+  "waterLevel": null,
   "regionCells": 64,
   "chunkCells": 16,
   "spawns": [
@@ -60,13 +60,13 @@
       "x": 1,
       "y": 0,
       "parts": 1,
-      "bytes": 110931
+      "bytes": 29632
     },
     {
       "x": 0,
       "y": 1,
       "parts": 1,
-      "bytes": 39821
+      "bytes": 38803
     },
     {
       "x": 1,

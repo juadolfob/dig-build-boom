@@ -12,7 +12,7 @@ Status: ✅ specified · 📝 in an open change · 🗓️ planned change · ⛔
 | P2 | Scale | 1 stud = 0.5 m = one block (the player is 5.4 studs tall and walks at 16 studs/s, Roblox's defaults). Specs stay in meters | 📝 `pivot-to-roblox` design |
 | P3 | Shared rules | Pure-Luau modules shared by server and client; tested with Lune outside Roblox | 📝 `dev/build` |
 | P4 | Movement and authority | Our own movement simulation, prediction and reconciliation, not Roblox Humanoids or Roblox Server Authority (it can't roll back our voxel world or custom controller state) | 📝 `pivot-to-roblox` design |
-| P5 | World rendering | EditableMesh chunks with baked vertex colours. Needs "Allow Mesh / Image APIs" | 📝 `pivot-to-roblox` design |
+| P5 | World rendering | EditableMesh chunks with baked vertex colours. Needs "Allow Mesh / Image APIs". The client's mesh budget is about 70 000 triangles (fixed-size meshes) plus ~10 000 per dynamic mesh alive, so faces are merged losslessly, fewer chunks build at once as it fills, and the view stops at the fog (110 m) | 📝 `pivot-to-roblox` design, `fit-mesh-budget` |
 | P6 | World memory | ⛔ dense 1 m cells → **sparse 16 m chunks**: uniform, layered (each 1 m layer uniform) or dense (2-bit kinds + colours of cells that differ from the chunk's default), plus half-meter detail only where needed. Mesa: 84 MB → 2.9 MB; a 2 km map 30 MB on the server, about 2.5 MB per player | 📝 `support-large-maps` |
 | P7 | Tooling | Rojo, Lune, StyLua, luau-lsp; Studio playtests for what can't be automated | 📝 `dev/build` |
 
@@ -27,8 +27,8 @@ Status: ✅ specified · 📝 in an open change · 🗓️ planned change · ⛔
 | D5 | Crouch-jump | Same as AoS: uncrouching in the air lowers the feet | ✅ `player/movement` |
 | D6 | Fall damage | Same as AoS | ✅ `player/movement`, `player/health` |
 | D7 | Unbreakable floor | Bottom 1 m (2 block layers) | ✅ `world/voxel-grid` |
-| D8 | Water | Real water: a non-solid block you can be submerged in, drawn slightly transparent. Static; dug holes below water level fill with water. No drowning | ✅ `world/voxel-grid`, `player/movement` |
-| D9 | Water depth | Importer deepens AoS water (default 3 m) | ✅ `world/map-import` |
+| D8 | Water | ⛔ real deep water (swim, float, flood) → **AoS water**: the indestructible bottom layer is the sea, drawn as water where uncovered; feet within 0.5 m of it wade with water friction (6/s). No swimming, no flooding, no drowning | 📝 `aos-water` |
+| D9 | Water depth | ⛔ importer deepens AoS water (3 m) → **none**: the AoS water layer becomes the floor and the land sits on it (maps 64 m tall) | 📝 `aos-water` |
 | D10 | Blocks, tools, weapons | Same as AoS 0.75 at first, in meters; damage tables checked against piqueserver | ✅ `combat/weapons`, `tools/*` |
 | D11 | Falling blocks | Server finds cut-off groups and removes them; clients animate the fall | 🗓️ `world/structural-collapse` |
 | D12 | Respawn | 5 s timer with weapon choice, 2 s spawn protection that ends when you shoot or swing | ✅ `player/health` |
@@ -38,8 +38,8 @@ Status: ✅ specified · 📝 in an open change · 🗓️ planned change · ⛔
 | D16 | Teams | Blue and Green; join the smaller team; no friendly fire; fallback spawns on the quarter lines, moved to the nearest dry ground | ✅ `game/teams` |
 | D17 | Grenades | AoS rules: 3 per life (key 4), 3 s fuse with cooking, 32 m/s throw, bounce × 0.36, 4096/d² damage (max 100, 16 m, line of sight), 3 × 3 × 3 m crater, no refund | 📝 `combat/grenades` |
 | D18 | God mode | Debug aid in the game menu: no damage, endless ammo/blocks/grenades. Only in Studio or for developer accounts | 📝 `game/god-mode` |
-| D19 | Floating | Deep water floats you with the eye 0.5 m above the surface; crouch dives | 📝 `add-swimming-and-ledge-grab` |
-| D20 | Climbing | Jump into a bank ≤ 1 m above the water to climb out. Higher walls: jump pushes you up the wall, then C grabs the ledge. Ledge grab (C) in the air or water, reach 1 m above the feet to 0.3 m above the head; jump climbs up in 0.5 s, crouch or C lets go. Tune if walls become pointless | 📝 `add-swimming-and-ledge-grab` |
+| D19 | Floating | ⛔ removed with deep water (`aos-water`) | — |
+| D20 | Climbing | Ledge grab (C) in the air, reach 1 m above the feet to 0.3 m above the head; jump climbs up in 0.5 s, crouch or C lets go. Tune if walls become pointless. (Climbing out of deep water went away with it.) | 📝 `add-ledge-grab` |
 | D21 | Previews | Ghost block (translucent, red when refused) for building; 1 m outline + 0.5 m highlight for the spade | 📝 `tools/building`, `tools/spade` |
 
 ## Networking and hosting

@@ -1,6 +1,6 @@
 --!strict
--- `player/movement` scenarios (ported from the Rust prototype, plus floating, climbing out of
--- water and ledge grabs from `add-swimming-and-ledge-grab`).
+-- `player/movement` scenarios (ported from the Rust prototype, plus AoS water at the bottom of
+-- the world and ledge grabs).
 
 local Block = require("../src/shared/Block")
 local Movement = require("../src/shared/Movement")
@@ -58,20 +58,17 @@ local forward = function(extra: { [string]: any }?)
 	return input(f)
 end
 
--- A lake: water from 2.0 m to 6.0 m (z 4..11), 4 m deep, with a 0.5 m bank at x ≥ 30 m
--- (top 6.5 m) and a 2.0 m quay at y ≥ 30 m (top 8.0 m).
-local function lake(): World.World
+-- The sea, as in AoS: a pit dug down to the floor (whose top, 1.0 m, is the water surface) at
+-- x < 30 m, ground at 2.0 m elsewhere.
+local function sea(): World.World
 	local w = flatWorld()
-	fill(w, { 0, 0, 4 }, { 255, 255, 11 }, Block.WATER)
-	w.waterLevel = 11
-	fill(w, { 60, 0, 4 }, { 255, 255, 12 }, Block.DIRT) -- bank, top at 6.5 m
-	fill(w, { 0, 60, 4 }, { 59, 255, 15 }, Block.DIRT) -- quay, top at 8.0 m
+	fill(w, { 0, 0, 2 }, { 59, 255, 3 }, Block.AIR)
 	return w
 end
 
-local function floatingIn(w: World.World, x: number, y: number): Movement.Body
-	local b = Movement.newBody(x, y, 3.0)
-	run(w, b, input(), 3)
+local function wadingAt(x: number, y: number): Movement.Body
+	local b = Movement.newBody(x, y, Movement.WATER_SURFACE + Movement.SKIN)
+	b.grounded = true
 	return b
 end
 
@@ -291,12 +288,12 @@ return function(test)
 		check.between((dropFrom(15, false)).fallDamage, 35, 45, "damage")
 	end)
 
-	test("wading is slower", function()
-		local w = flatWorld()
-		fill(w, { 0, 0, 4 }, { 255, 255, 5 }, Block.WATER) -- 1 m deep
-		local b = standingAt(10, 16)
+	test("wading in the sea: water friction, speed settles at 2/3 of walking", function()
+		local w = sea()
+		local b = wadingAt(10, 16)
 		run(w, b, forward(), 3)
-		check.truthy(Movement.horizontalSpeed(b) < 8 * 0.75)
+		check.near(Movement.horizontalSpeed(b), 8 * P.groundFriction / P.waterFriction, 0.05)
+		check.near(b.z, Movement.WATER_SURFACE, 0.002, "stands on the bottom")
 	end)
 
 	test("looking down walks slower", function()
@@ -314,91 +311,32 @@ return function(test)
 		check.truthy(b.grounded)
 	end)
 
-	-- Floating and swimming -------------------------------------------------------------
+	-- Water --------------------------------------------------------------------------------
 
-	test("floating: eye settles 0.5 m above the surface within 2 s", function()
-		local w = lake()
-		local b = Movement.newBody(10, 16, GROUND + 0.1)
-		run(w, b, input(), 2)
-		local _, _, ez = Movement.eye(b, P)
-		check.near(ez, 6.0 + 0.5, 0.05, "eye above surface")
-		run(w, b, input(), 2)
-		local _, _, ez2 = Movement.eye(b, P)
-		check.near(ez2, 6.5, 0.05, "stays there")
-	end)
-
-	test("swimming up from the bottom ends floating", function()
-		local w = lake()
-		local b = Movement.newBody(10, 16, GROUND + 0.1)
+	test("jumping out of the sea works like on land", function()
+		local w = sea()
+		local b = wadingAt(10, 16)
 		Movement.tick(w, b, input({ jump = true }), P)
-		check.eq(b.vz, 2)
-		run(w, b, input({ jump = true }), 3)
-		local _, _, ez = Movement.eye(b, P)
-		check.near(ez, 6.5, 0.05)
-	end)
-
-	test("diving: crouch sinks at 2 m/s", function()
-		local w = lake()
-		local b = floatingIn(w, 10, 16)
-		Movement.tick(w, b, input({ crouch = true }), P)
-		Movement.tick(w, b, input({ crouch = true }), P)
-		check.eq(b.vz, -2)
-	end)
-
-	test("shallow water: wade with feet on the bottom", function()
-		local w = flatWorld()
-		fill(w, { 0, 0, 4 }, { 255, 255, 5 }, Block.WATER) -- 1.0 m deep
-		local b = standingAt(10, 16)
+		check.near(b.vz, (P.jumpSpeed - P.gravity * TICK) / (1 + P.verticalDrag * TICK), 1e-9, "jumped")
 		run(w, b, input(), 2)
-		check.near(b.z, GROUND, 0.01)
-		check.truthy(b.grounded)
+		check.near(b.z, Movement.WATER_SURFACE, 0.002, "back on the bottom")
 	end)
 
-	test("no drowning: 5 minutes underwater never hurts", function()
-		local w = lake()
-		local b = Movement.newBody(10, 16, 3.0)
+	test("walking out of the sea onto 1 m higher ground", function()
+		local w = sea()
+		local b = wadingAt(28, 16) -- the ground starts at x = 30 m, 1 m above the water
+		run(w, b, forward(), 2)
+		check.truthy(b.x > 30, "climbed out")
+		check.near(b.z, GROUND, 0.002)
+	end)
+
+	test("no drowning: 5 minutes in the sea never hurts", function()
+		local w = sea()
+		local b = wadingAt(10, 16)
 		local events = run(w, b, input({ crouch = true }), 300)
 		for _, e in events do
 			check.truthy(e.landing == nil or e.landing.fallDamage == 0)
 		end
-	end)
-
-	test("climbing out onto a low bank", function()
-		local w = lake()
-		local b = floatingIn(w, 29.5, 16) -- the bank face is at x = 30 m
-		local i = forward({ jump = true }) -- yaw 0 faces +x
-		local ticks = 0
-		repeat
-			ticks += 1
-		until Movement.tick(w, b, i, P).climbFinished or ticks > 600
-		check.truthy(ticks <= 36, `on the bank within 0.6 s ({ticks} ticks)`)
-		check.truthy(b.x > 30, "on the bank")
-		check.near(b.z, 6.5, 0.01)
-		check.truthy(b.grounded)
-	end)
-
-	test("high quay: pushing up the wall keeps you in the water", function()
-		local w = lake()
-		local b = floatingIn(w, 10, 29.5) -- quay face at y = 30 m
-		local i = forward({ jump = true, yaw = math.pi / 2 })
-		local highest = b.z
-		for _ = 1, 120 do
-			Movement.tick(w, b, i, P)
-			highest = math.max(highest, b.z)
-		end
-		check.truthy(b.y < 30, "still in the water")
-		check.near(highest, 6.0, 0.05, "feet rose to the surface")
-	end)
-
-	test("grabbing out of the water after pushing up", function()
-		local w = lake()
-		local b = floatingIn(w, 10, 29.5)
-		local yaw = math.pi / 2
-		run(w, b, forward({ jump = true, yaw = yaw }), 1.5)
-		local e = Movement.tick(w, b, input({ grab = true, yaw = yaw }), P)
-		check.truthy(e.grabbed, "grabbed the quay")
-		check.truthy(b.hang ~= nil)
-		check.eq((b.hang :: Movement.Ledge).top, 8.0)
 	end)
 
 	-- Ledge grab ------------------------------------------------------------------------
@@ -519,9 +457,9 @@ return function(test)
 	-- Determinism -----------------------------------------------------------------------
 
 	test("golden determinism hash", function()
-		local w = lake()
+		local w = sea()
 		fill(w, { 100, 0, 4 }, { 110, 255, 13 }, Block.DIRT)
-		local b = standingAt(20, 10) -- on the lake bed
+		local b = wadingAt(20, 10) -- in the sea
 		local h = 2166136261
 		local function mix(v: number)
 			local s = string.pack("<d", v)
@@ -549,6 +487,6 @@ return function(test)
 			mix(b.vz)
 		end
 		-- Update deliberately when movement rules change (see `dev/build`).
-		check.eq(string.format("%08x", h), "7e0ca60f")
+		check.eq(string.format("%08x", h), "41386b0b")
 	end)
 end

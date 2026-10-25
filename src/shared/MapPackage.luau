@@ -39,6 +39,7 @@ export type Header = {
 	description: string,
 	fogColour: number,
 	size: { number },
+	-- Older packages had a water level; water is now always the bottom layer, so it is ignored.
 	waterLevel: number?,
 	regionCells: number,
 	spawns: { Spawn },
@@ -74,12 +75,10 @@ function MapPackage.validate(header: any): string?
 	return nil
 end
 
--- An empty world with the header's size and water level: loaded (air and floor) for the
--- server, unloaded for players.
+-- An empty world with the header's size: loaded (air and floor) for the server, unloaded for
+-- players.
 function MapPackage.newWorld(header: Header, unloaded: boolean?): World.World
-	local world = World.new(header.size[1], header.size[2], header.size[3], unloaded)
-	world.waterLevel = header.waterLevel
-	return world
+	return World.new(header.size[1], header.size[2], header.size[3], unloaded)
 end
 
 -- Name of the stored text value for part `part` (1-based) of a region or of the overview.

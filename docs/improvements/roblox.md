@@ -26,7 +26,8 @@ Collected while building the Roblox version (`pivot-to-roblox` and the three cha
 - Game modes (CTF, territory control), sounds (asset pipeline), restocking at a base.
 - Blood or hit particles: settle the maturity questionnaire first (see the `pivot-to-roblox` design).
 - Water colour from the map's metadata (currently fixed in `Shared.Mesher`).
-- **Ledge grab reach (3.0 m above the feet) lets players get over walls about 4.6 m tall** with a jump. If walls stop mattering, lower `grabReachAboveHead` or only allow grabs from water. Files: `src/shared/Movement.luau`.
+- **Ledge grab reach (3.0 m above the feet) lets players get over walls about 4.6 m tall** with a jump. If walls stop mattering, lower `grabReachAboveHead`. Files: `src/shared/Movement.luau`.
+- **Mesh budget:** after `fit-mesh-budget`, Mesa needs about 74 000 triangles for the full 110 m view, right at the desktop budget. If phones have less, or maps get busier, pack chunks into dynamic meshes edited in place (twice as efficient, see the `fit-mesh-budget` design) or draw distant chunks with flat shading.
 
 ## Netcode
 - **`math.sin` and `math.cos` may differ by an ulp between x86 and ARM.** Reconciliation absorbs this. If the debug overlay shows corrections on phones, switch movement to fixed polynomial approximations.

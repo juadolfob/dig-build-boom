@@ -3,12 +3,15 @@
 -- design): 16 m chunks within the view distance, rebuilt nearest-first under a per-frame time
 -- budget, with BetterSpades shading baked into vertex colours by the shared mesher.
 --
--- Mesh memory (measured in Studio with `scripts/mesh-probe`): a client may hold only 8 dynamic
--- editable meshes whatever their size, while fixed-size ones are charged by size. So each mesh
--- is built dynamic, copied into a fixed-size mesh that the chunk keeps (a MeshPart goes blank
--- once its editable mesh is destroyed), and the dynamic one is destroyed. When the budget fills
--- up anyway, the view distance shrinks so the chunks nearest the camera always fit, and grows
--- again later.
+-- Mesh memory (measured in Studio, see the `fit-mesh-budget` design): fixed-size editable
+-- meshes cost their triangle count, about 70 000 triangles in all on a desktop, however their
+-- vertices and colours are shared; each dynamic mesh alive costs a flat ~10 000 of that, empty
+-- or full, and at most 8 may exist. So each mesh is built dynamic, copied into a fixed-size
+-- mesh that the chunk keeps (a MeshPart goes blank once its editable mesh is destroyed), and
+-- the dynamic one is destroyed; fewer chunks are built at once as the budget fills, and faces
+-- are merged first (without changing the picture) so the same view needs fewer triangles.
+-- When the budget fills up anyway, the view distance shrinks so the chunks nearest the camera
+-- always fit, and grows again later.
 --
 -- The world streams in by 64 m regions (see `net/sync`): a chunk is only built once its region
 -- and the regions its faces, corner shading and sun shadows read are loaded, and the chunks
@@ -26,13 +29,17 @@ local Units = require(Common:WaitForChild("Units"))
 local Renderer = {}
 Renderer.__index = Renderer
 
--- Chunks are kept within this horizontal distance of the camera (m).
-Renderer.VIEW_DISTANCE = 136
+-- Chunks are kept within this horizontal distance of the camera (m): where the fog ends
+-- (`Effects.FOG_END`), since nothing further away is visible.
+Renderer.VIEW_DISTANCE = 110
 -- Time spent building meshes per frame (s).
 Renderer.BUDGET = 0.004
 -- Chunks being built at once (mesh copies and parts are made asynchronously). Each holds one
--- dynamic mesh while building, so this must stay well under the 8 a client may hold.
+-- dynamic mesh while building, which costs ~10 000 triangles of budget, so fewer are built at
+-- once as the kept meshes fill the budget (see `allowedInFlight`).
 Renderer.MAX_IN_FLIGHT = 4
+-- Kept triangles above which only 2, then only 1, chunk is built at a time.
+Renderer.IN_FLIGHT_STEPS = { 25000, 40000 }
 Renderer.WATER_TRANSPARENCY = 0.3
 -- Quads per mesh: EditableMesh allows 20 000 triangles.
 Renderer.MAX_QUADS = 9900
@@ -406,6 +413,8 @@ function Renderer.buildChunk(self: Renderer, c: ChunkState)
 	local data = Mesher.build(self.world, c.cx, c.cy, c.cz, self.damage, function(cx, cy, cz)
 		return damagedCells[cx + w.cellsX * (cy + w.cellsY * cz)] == true
 	end)
+	data.opaque = Mesher.merge(data.opaque)
+	data.water = Mesher.merge(data.water)
 	self.inFlight += 1
 	c.building = true
 	task.spawn(function()
@@ -512,6 +521,18 @@ function Renderer.regionUnloaded(self: Renderer, rx: number, ry: number)
 	end
 end
 
+-- How many chunks may be built at once: each build holds a dynamic mesh that costs budget, so
+-- fewer as the kept meshes fill it.
+function Renderer.allowedInFlight(self: Renderer): number
+	local steps = Renderer.IN_FLIGHT_STEPS
+	if self.triangles < steps[1] then
+		return Renderer.MAX_IN_FLIGHT
+	elseif self.triangles < steps[2] then
+		return 2
+	end
+	return 1
+end
+
 -- Keep chunks around the camera (meters) loaded and rebuild changed ones within the budget.
 function Renderer.update(self: Renderer, camX: number, camY: number)
 	local w = self.world
@@ -572,7 +593,8 @@ function Renderer.update(self: Renderer, camX: number, camY: number)
 
 	local started = os.clock()
 	local deferred = {}
-	while #self.queue > 0 and self.inFlight < Renderer.MAX_IN_FLIGHT and os.clock() - started < Renderer.BUDGET do
+	local allowed = self:allowedInFlight()
+	while #self.queue > 0 and self.inFlight < allowed and os.clock() - started < Renderer.BUDGET do
 		local c = table.remove(self.queue, 1) :: ChunkState
 		if c.retryAt > started then
 			-- Failed recently; keep it queued for later.

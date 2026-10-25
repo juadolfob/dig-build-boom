@@ -21,8 +21,6 @@ Effects.__index = Effects
 
 -- Linear fog from 0 to 110 m stays within 0.1 of BetterSpades' EXP2 fog (see design).
 Effects.FOG_END = 110
-Effects.UNDERWATER_FOG_END = 16
-Effects.UNDERWATER_COLOUR = Color3.fromRGB(30, 70, 130)
 Effects.SKY_DISTANCE = 300
 Effects.TRACER_SECONDS = 0.12
 Effects.TRACER_COLOUR = Color3.fromRGB(255, 230, 120)
@@ -107,12 +105,12 @@ function Effects.new(): Effects
 	}, Effects)
 end
 
--- Fog and sky colour; underwater the fog is blue and short.
-function Effects.fog(self: Effects, rgb: number, cameraInWater: boolean, cameraPos: Vector3)
-	local colour = if cameraInWater then Effects.UNDERWATER_COLOUR else Units.colour(rgb)
+-- Fog and sky colour.
+function Effects.fog(self: Effects, rgb: number, cameraPos: Vector3)
+	local colour = Units.colour(rgb)
 	Lighting.FogColor = colour
 	Lighting.FogStart = 0
-	Lighting.FogEnd = (if cameraInWater then Effects.UNDERWATER_FOG_END else Effects.FOG_END) * 2
+	Lighting.FogEnd = Effects.FOG_END * 2
 	local d = Effects.SKY_DISTANCE * 2
 	local dirs = {
 		Vector3.new(d, 0, 0),

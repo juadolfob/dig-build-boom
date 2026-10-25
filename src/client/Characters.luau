@@ -1,7 +1,7 @@
 --!strict
 -- Player models (see `client/player-models`): blocky figures in team colours, head and arms
 -- following the view, legs swinging with speed, and poses for crouching, sprinting, the spade,
--- swimming, hanging from a ledge (arms up), climbing and death. Used for other players and
+-- hanging from a ledge (arms up), climbing and death. Used for other players and
 -- for yourself in third person.
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -142,7 +142,6 @@ function Characters.draw(self: Characters, id: number, pose: Pose, dt: number, p
 	local crouched = bit32.band(flags, Protocol.P_CROUCHED) ~= 0
 	local hanging = bit32.band(flags, Protocol.P_HANG) ~= 0
 	local climbing = pose.climb ~= nil or bit32.band(flags, Protocol.P_CLIMB) ~= 0
-	local swimming = bit32.band(flags, Protocol.P_SWIM) ~= 0
 	local sprinting = bit32.band(flags, Protocol.P_SPRINT) ~= 0
 	local primary = bit32.band(flags, Protocol.P_PRIMARY) ~= 0
 
@@ -164,15 +163,11 @@ function Characters.draw(self: Characters, id: number, pose: Pose, dt: number, p
 	f.stepPhase += dt / (if sprinting then 0.77 else 1.0) * math.min(speed / 4, 1) * 2
 	local wave = math.sin(f.stepPhase * math.pi)
 	local swing = math.rad(45) * wave * math.min(speed / 8, 1) * (if forward < -0.5 then -1 else 1)
-	local legPose = 0
-	if swimming then
-		legPose = math.rad(-60)
-		swing = math.rad(15) * math.sin(f.stepPhase * math.pi * 2)
-	elseif not pose.alive or hanging then
+	if not pose.alive or hanging then
 		swing = 0
 	end
-	ModelParts.collect(f.legL, root * studs(-0.2, hip, 0) * CFrame.Angles(legPose + swing, 0, 0), parts, cframes)
-	ModelParts.collect(f.legR, root * studs(0.2, hip, 0) * CFrame.Angles(legPose - swing, 0, 0), parts, cframes)
+	ModelParts.collect(f.legL, root * studs(-0.2, hip, 0) * CFrame.Angles(swing, 0, 0), parts, cframes)
+	ModelParts.collect(f.legR, root * studs(0.2, hip, 0) * CFrame.Angles(-swing, 0, 0), parts, cframes)
 
 	local lean = if crouched then math.rad(-15) elseif climbing then math.rad(-20) else 0
 	local torso = root * studs(0, hip, 0) * CFrame.Angles(lean, 0, 0)
@@ -188,8 +183,6 @@ function Characters.draw(self: Characters, id: number, pose: Pose, dt: number, p
 		armPitch = math.rad(90 - 120 * t)
 	elseif sprinting then
 		armPitch -= math.rad(45)
-	elseif swimming then
-		armPitch = math.rad(-10) + math.rad(20) * math.sin(f.stepPhase * math.pi * 2)
 	end
 	if pose.tool == Tools.SPADE and primary and not hanging then
 		armPitch += math.rad(30) * math.sin(os.clock() * 15)

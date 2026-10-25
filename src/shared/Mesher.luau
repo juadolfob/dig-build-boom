@@ -205,6 +205,205 @@ local function meshBlock(
 	end
 end
 
+-- Merging ------------------------------------------------------------------------------------
+
+local function axisOf(v: { number }): number
+	return if v[1] ~= 0 then 1 elseif v[2] ~= 0 then 2 else 3
+end
+
+-- A corner colour as drawn (8 bits per channel, as the renderer stores it).
+local function colourKey(col: { number }, o: number): number
+	return math.round(col[o + 1] * 255) * 65536 + math.round(col[o + 2] * 255) * 256 + math.round(col[o + 3] * 255)
+end
+
+type Cell = {
+	quad: number,
+	-- Colour keys at (u0, v0), (u1, v0), (u1, v1), (u0, v1).
+	c: { number },
+	-- Offsets into `col` of those corners.
+	o: { number },
+}
+
+-- Merge quads into fewer, bigger ones without changing the picture (see the `fit-mesh-budget`
+-- design). Quads of one direction, plane and size merge with their neighbours when the colours
+-- interpolated over the merged quad equal the originals everywhere: quads of one flat colour
+-- into rectangles, quads whose colour only changes along v into runs along u, and quads whose
+-- colour only changes along u into runs along v.
+function Mesher.merge(q: Quads): Quads
+	local out = newQuads()
+	type Group = { f: number, plane: number, s: number, cells: { [number]: Cell } }
+	local groups: { [string]: Group } = {}
+	local order: { string } = {}
+	local pos, col = q.pos, q.col
+	for i = 1, q.count do
+		local f = q.dir[i]
+		local face = FACES[f]
+		local na, ua, va = axisOf(face.n), axisOf(face.u), axisOf(face.v)
+		local base = (i - 1) * 12
+		local c, o = table.create(4, 0), table.create(4, 0)
+		local u0, v0, u1 = math.huge, math.huge, -math.huge
+		for k = 1, 4 do
+			local ko = base + (k - 1) * 3
+			local su, sv = face.corners[k][1], face.corners[k][2]
+			local slot = if su < 0 then (if sv < 0 then 1 else 4) else (if sv < 0 then 2 else 3)
+			c[slot] = colourKey(col, ko)
+			o[slot] = ko
+			local u, v = pos[ko + ua], pos[ko + va]
+			u0, v0, u1 = math.min(u0, u), math.min(v0, v), math.max(u1, u)
+		end
+		local s = u1 - u0
+		local plane = pos[base + na]
+		local key = `{f}:{plane}:{s}`
+		local g = groups[key]
+		if not g then
+			g = { f = f, plane = plane, s = s, cells = {} }
+			groups[key] = g
+			table.insert(order, key)
+		end
+		g.cells[math.round(u0 / s) + 4096 * math.round(v0 / s)] = { quad = i, c = c, o = o }
+	end
+
+	-- Emit a quad spanning cells (iu0, iv0)..(iu1, iv1) of size s, with the corner colours of
+	-- the cells at those corners.
+	local function emitMerged(
+		g: { [number]: Cell },
+		f: number,
+		plane: number,
+		s: number,
+		iu0: number,
+		iv0: number,
+		iu1: number,
+		iv1: number,
+		flip: boolean
+	)
+		local face = FACES[f]
+		local na, ua, va = axisOf(face.n), axisOf(face.u), axisOf(face.v)
+		local corner = {
+			g[iu0 + 4096 * iv0].o[1],
+			g[iu1 + 4096 * iv0].o[2],
+			g[iu1 + 4096 * iv1].o[3],
+			g[iu0 + 4096 * iv1].o[4],
+		}
+		local p = out.pos
+		local base = #p
+		for k = 1, 4 do
+			local su, sv = face.corners[k][1], face.corners[k][2]
+			local slot = if su < 0 then (if sv < 0 then 1 else 4) else (if sv < 0 then 2 else 3)
+			local xyz = { 0, 0, 0 }
+			xyz[na] = plane
+			xyz[ua] = (if su < 0 then iu0 else iu1 + 1) * s
+			xyz[va] = (if sv < 0 then iv0 else iv1 + 1) * s
+			local ko = corner[slot]
+			p[base + (k - 1) * 3 + 1] = xyz[1]
+			p[base + (k - 1) * 3 + 2] = xyz[2]
+			p[base + (k - 1) * 3 + 3] = xyz[3]
+			out.col[base + (k - 1) * 3 + 1] = col[ko + 1]
+			out.col[base + (k - 1) * 3 + 2] = col[ko + 2]
+			out.col[base + (k - 1) * 3 + 3] = col[ko + 3]
+		end
+		out.count += 1
+		out.dir[out.count] = f
+		out.flip[out.count] = flip
+	end
+
+	for _, key in order do
+		local group = groups[key]
+		local g, f, plane, s = group.cells, group.f, group.plane, group.s
+		local keys = {}
+		for k in g do
+			table.insert(keys, k)
+		end
+		table.sort(keys)
+		local used: { [number]: boolean } = {}
+		local function flat(e: Cell): boolean
+			local c = e.c
+			return c[1] == c[2] and c[2] == c[3] and c[3] == c[4]
+		end
+		local function uniformU(e: Cell): boolean
+			return e.c[1] == e.c[2] and e.c[4] == e.c[3]
+		end
+		local function uniformV(e: Cell): boolean
+			return e.c[1] == e.c[4] and e.c[2] == e.c[3]
+		end
+		local function same(a: Cell, b: Cell): boolean
+			return a.c[1] == b.c[1] and a.c[2] == b.c[2] and a.c[3] == b.c[3] and a.c[4] == b.c[4]
+		end
+		-- Flat rectangles: grow along u, then along v while the whole row matches.
+		for _, k in keys do
+			local e = g[k]
+			if used[k] or not flat(e) then
+				continue
+			end
+			local function fits(kk: number): boolean
+				local x = g[kk]
+				return x ~= nil and not used[kk] and flat(x) and x.c[1] == e.c[1]
+			end
+			local w = 1
+			while fits(k + w) do
+				w += 1
+			end
+			local h = 1
+			while true do
+				local row = true
+				for du = 0, w - 1 do
+					if not fits(k + du + 4096 * h) then
+						row = false
+						break
+					end
+				end
+				if not row then
+					break
+				end
+				h += 1
+			end
+			for dv = 0, h - 1 do
+				for du = 0, w - 1 do
+					used[k + du + 4096 * dv] = true
+				end
+			end
+			local iu, iv = k % 4096, k // 4096
+			emitMerged(g, f, plane, s, iu, iv, iu + w - 1, iv + h - 1, false)
+		end
+		-- Runs along u (colour changes only along v), then runs along v.
+		for pass = 1, 2 do
+			local step = if pass == 1 then 1 else 4096
+			local test: (e: Cell) -> boolean = if pass == 1 then uniformU else uniformV
+			for _, k in keys do
+				local e = g[k]
+				if used[k] or not test(e) then
+					continue
+				end
+				local n = 1
+				while true do
+					local x = g[k + n * step]
+					if x == nil or used[k + n * step] or not same(x, e) then
+						break
+					end
+					n += 1
+				end
+				for j = 0, n - 1 do
+					used[k + j * step] = true
+				end
+				local iu, iv = k % 4096, k // 4096
+				if pass == 1 then
+					emitMerged(g, f, plane, s, iu, iv, iu + n - 1, iv, false)
+				else
+					emitMerged(g, f, plane, s, iu, iv, iu, iv + n - 1, false)
+				end
+			end
+		end
+		-- Everything else stays as it was.
+		for _, k in keys do
+			if not used[k] then
+				local i = g[k].quad
+				local iu, iv = k % 4096, k // 4096
+				emitMerged(g, f, plane, s, iu, iv, iu, iv, q.flip[i])
+			end
+		end
+	end
+	return out
+end
+
 -- Build the quads of chunk (ccx, ccy, ccz) (16 m units). `damage(x, y, z)` gives block damage
 -- (0–100) for darkening; `damagedCell(cx, cy, cz)` says whether any block of a cell is damaged.
 function Mesher.build(
@@ -270,6 +469,10 @@ function Mesher.build(
 				for f = 1, 6 do
 					local n = FACES[f].n
 					local other = world:cellKind(cx + n[1], cy + n[2], cz + n[3])
+					-- The top of the bottom layer is the sea, as in AoS: flat, in the water colour.
+					local sea = cz == 0 and f == 5 and not water
+					local faceRgb = if sea then Mesher.WATER_COLOUR else rgb
+					local shade = if sea then Mesher.FACE_SHADE[f] else Mesher.FACE_SHADE[f] * sun
 					if other >= SPLIT then
 						-- Neighbour has detail: emit this face per 0.5 m block where it is open.
 						local face = FACES[f]
@@ -292,7 +495,7 @@ function Mesher.build(
 									if water then
 										emit(world, data.water, f, x, y, z, 1, rgb, Mesher.FACE_SHADE[f], ox, oy, oz, false)
 									else
-										emit(world, data.opaque, f, x, y, z, 1, rgb, Mesher.FACE_SHADE[f] * sun, ox, oy, oz, true)
+										emit(world, data.opaque, f, x, y, z, 1, faceRgb, shade, ox, oy, oz, not sea)
 									end
 								end
 							end
@@ -301,7 +504,7 @@ function Mesher.build(
 						if water then
 							emit(world, data.water, f, bx, by, bz, 2, rgb, Mesher.FACE_SHADE[f], ox, oy, oz, false)
 						else
-							emit(world, data.opaque, f, bx, by, bz, 2, rgb, Mesher.FACE_SHADE[f] * sun, ox, oy, oz, true)
+							emit(world, data.opaque, f, bx, by, bz, 2, faceRgb, shade, ox, oy, oz, not sea)
 						end
 					end
 				end

@@ -23,9 +23,6 @@ enum Command {
         /// Output file (default: the input with a .wsmap extension).
         #[arg(short, long)]
         output: Option<PathBuf>,
-        /// Total water depth in meters (at least 1.0, multiple of 0.5).
-        #[arg(long, default_value_t = 3.0)]
-        water_depth: f32,
     },
     /// Show information about a .wsmap file and verify its integrity.
     Info { map: PathBuf },
@@ -34,9 +31,6 @@ enum Command {
         input: PathBuf,
         /// Output folder, for example maps/pinpoint.
         out_dir: PathBuf,
-        /// Water depth for .vxl imports, in meters.
-        #[arg(long, default_value_t = 3.0)]
-        water_depth: f32,
     },
     /// Generate the test map as a Roblox package (and optionally as .wsmap).
     Testbed {
@@ -67,18 +61,9 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     match cli.command {
-        Command::Import {
-            input,
-            output,
-            water_depth,
-        } => {
+        Command::Import { input, output } => {
             let started = Instant::now();
-            let report = import_vxl(
-                &input,
-                ImportOptions {
-                    water_depth_m: water_depth,
-                },
-            )?;
+            let report = import_vxl(&input, ImportOptions::default())?;
             let output = output.unwrap_or_else(|| default_output(&input));
             std::fs::write(&output, &report.bytes)?;
             println!(
@@ -133,18 +118,9 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             println!("content hash: {} (verified)", hash.to_hex());
             println!("loaded in {:.2?}", started.elapsed());
         }
-        Command::ExportRoblox {
-            input,
-            out_dir,
-            water_depth,
-        } => {
+        Command::ExportRoblox { input, out_dir } => {
             let started = Instant::now();
-            let (world, metadata) = load_world(
-                &input,
-                ImportOptions {
-                    water_depth_m: water_depth,
-                },
-            )?;
+            let (world, metadata) = load_world(&input, ImportOptions::default())?;
             write_package(&world, &metadata, &out_dir)?;
             println!("done in {:.2?}", started.elapsed());
         }

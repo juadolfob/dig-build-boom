@@ -183,24 +183,15 @@ return function(test)
 		check.truthy(c.steps < 100, `{c.steps} steps`)
 	end)
 
-	test("falling below the water level leaves water where it touched water", function()
+	test("a structure falling into the sea leaves air, never water", function()
 		local w, c = setup()
-		w.waterLevel = 9
-		cells(w, 0, 0, 1, 63, 63, 4, Block.WATER)
-		cells(w, 10, 10, 1, 10, 10, 5, STONE) -- pillar out of the water
-		cells(w, 9, 9, 3, 11, 11, 3, STONE) -- a ring under water, held by the pillar
+		cells(w, 10, 10, 1, 10, 10, 5, STONE) -- pillar standing in the sea
+		cells(w, 9, 9, 6, 11, 11, 6, STONE) -- platform on it
 		c.seeds = {}
-		w:setCell(10, 10, 2, Block.AIR) -- cut the pillar under the ring
-		w:setCell(10, 10, 1, Block.WATER)
-		local groups = c:run()
-		check.eq(#groups, 1, "ring and the pillar above it")
-		for _, n in groups[1] do
-			for i = 0, (n.size == 2 and 7 or 0) do
-				w:removeBlock(n.x + i % 2, n.y + (i // 2) % 2, n.z + i // 4)
-			end
-		end
-		check.eq(w:get(18, 18, 6), Block.WATER, "under the water level next to water")
-		check.eq(w:get(20, 20, 10), Block.AIR, "above the water level")
+		w:setCell(10, 10, 1, Block.AIR) -- cut the pillar at the bottom
+		check.eq((fall(w, c)), 4 + 9, "the rest of the pillar and the platform")
+		check.eq(w:cellValue(10, 10, 3), Block.AIR)
+		check.truthy(w:isSolid(20, 20, 1), "the floor stays")
 	end)
 
 	test("falling piece: one colour makes one box; 5-bit colours merge", function()

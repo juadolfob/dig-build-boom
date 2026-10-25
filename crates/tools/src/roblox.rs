@@ -241,6 +241,8 @@ pub fn world_top_map(world: &World) -> TopMap {
                 let cell = world.cell(pos);
                 if cell != Cell::Air {
                     let rgb = match cell {
+                        // The bare floor is the sea.
+                        _ if z < webspades_sim::world::FLOOR_LAYERS => WATER_COLOUR,
                         Cell::Water => WATER_COLOUR,
                         _ => match cell.resolve(pos, size.z) {
                             webspades_sim::Block::Solid(c) => c.to_hex(),

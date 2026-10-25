@@ -1,9 +1,9 @@
-//! A generated 2 km test map (2048 m × 2048 m × 128 m), free to ship (CC0), for region
+//! A generated 2 km test map (2048 m × 2048 m × 64 m), free to ship (CC0), for region
 //! streaming, the minimap and long walks (see the `support-large-maps` change):
-//! - rolling hills from 6 m to 36 m, lakes below the 12 m water level, rock on steep slopes and
-//!   snow on the highest tops;
-//! - a road grid every 256 m (6 m wide), raised to 14 m over low ground, with bridges and
-//!   pillars over water;
+//! - rolling hills up to 25 m, lakes where the ground reaches the floor (the sea, as in AoS),
+//!   rock on steep slopes and snow on the highest tops;
+//! - a road grid every 256 m (6 m wide), raised to 3 m over low ground, with bridges and
+//!   pillars over the sea;
 //! - a hollow stone tower (8 m × 8 m × 24 m) at every road crossing;
 //! - Blue spawn pads in the west, Green in the east.
 //!
@@ -14,14 +14,15 @@
 use webspades_sim::map::{Area, MapMetadata, TeamSpawn};
 
 use crate::roblox::{self, AIR, ChunkCells, DIRT, PackageInfo, TopMap, WATER, WATER_COLOUR, solid};
+use webspades_sim::world::FLOOR_LAYERS;
 
 /// Map size in metres (1 m cells).
 pub const SIZE_XY: i32 = 2048;
-pub const SIZE_Z: i32 = 128;
-/// Water fills cells below 12 m (the highest water block is 23).
-pub const WATER_TOP: i32 = 12;
+pub const SIZE_Z: i32 = 64;
+/// The sea is the floor: ground at this height (m) is open water.
+pub const SEA: i32 = FLOOR_LAYERS / 2;
 /// Road height over low ground, metres.
-pub const ROAD_MIN: i32 = WATER_TOP + 2;
+pub const ROAD_MIN: i32 = SEA + 2;
 pub const ROAD_SPACING: i32 = 256;
 pub const ROAD_OFFSET: i32 = 128;
 pub const ROAD_HALF: i32 = 3;
@@ -29,7 +30,7 @@ pub const TOWER_HALF: i32 = 4;
 pub const TOWER_HEIGHT: i32 = 24;
 /// Spawn pad centres (metres) and their ground height.
 pub const SPAWNS: [(i32, i32); 2] = [(128, 1024), (1920, 1024)];
-pub const SPAWN_GROUND: i32 = 20;
+pub const SPAWN_GROUND: i32 = 9;
 
 const GRASS: [u32; 3] = [0x4E8A3A, 0x5C9440, 0x6A9A48];
 const SAND: u32 = 0xC2B280;
@@ -160,14 +161,15 @@ impl BigMap {
             for (x, g) in row.iter_mut().enumerate() {
                 let x = x as i32;
                 let f = fbm(x as f32, y as f32, 512.0, 1);
-                // Soft saturation keeps hilltops round instead of flat at the highest height.
-                let mut h = 6.0 + (0.5 + 0.5 * ((f - 0.5) * 5.0).tanh()) * 30.0;
+                // Soft saturation keeps hilltops round instead of flat at the highest height;
+                // about 15 % of the map reaches down to the sea.
+                let mut h = -5.0 + (0.5 + 0.5 * ((f - 0.5) * 5.0).tanh()) * 30.0;
                 // Dry, flat ground around the spawn pads.
                 for (sx, sy) in SPAWNS {
                     let d = (((x - sx).pow(2) + (y - sy).pow(2)) as f32).sqrt();
                     h += (SPAWN_GROUND as f32 - h) * (1.0 - smoothstep(24.0, 96.0, d));
                 }
-                *g = h.floor().clamp(6.0, 40.0) as u8;
+                *g = h.floor().clamp(SEA as f32, 40.0) as u8;
             }
         });
         let at = |x: i32, y: i32| {
@@ -186,9 +188,9 @@ impl BigMap {
                 let slope = g - low;
                 // Grass hue changes over ~100 m, in three steps so chunks share colours.
                 let hue = ((fbm(x as f32, y as f32, 128.0, 77) - 0.5) * 8.0 + 1.5).clamp(0.0, 2.9);
-                let top = if g <= WATER_TOP + 1 {
+                let top = if g <= SEA + 1 {
                     SAND
-                } else if g >= 34 {
+                } else if g >= 23 {
                     SNOW
                 } else if slope >= 3 {
                     ROCK
@@ -279,7 +281,7 @@ impl BigMap {
         if let Some((cx, cy, base)) = tower {
             Self::tower(x - cx, y - cy, x, y, g, base, out);
         } else if lane.is_some() && g < ROAD_MIN {
-            if g >= WATER_TOP {
+            if g > SEA {
                 // Embankment up to the road height.
                 push(out, g, ROAD_MIN - 1, solid(SOIL));
                 push(
@@ -289,21 +291,17 @@ impl BigMap {
                     solid(jitter(road, x, y, ROAD_MIN - 1)),
                 );
             } else {
-                // Bridge: stone pillars every 16 m under the edges, water elsewhere, a plank
-                // deck and rails.
+                // Bridge over the sea: stone pillars every 16 m under the edges, a plank deck
+                // and rails.
                 let along = if road_lane(x).is_some() { y } else { x };
                 if edge && along.rem_euclid(16) < 2 {
                     push(out, g, ROAD_MIN - 1, solid(STONE));
-                } else {
-                    push(out, g, WATER_TOP, WATER);
                 }
                 push(out, ROAD_MIN - 1, ROAD_MIN, solid(DECK));
                 if edge {
                     push(out, ROAD_MIN, ROAD_MIN + 1, solid(DECK));
                 }
             }
-        } else if g < WATER_TOP {
-            push(out, g, WATER_TOP, WATER);
         }
     }
 
@@ -375,6 +373,8 @@ impl BigMap {
                 self.column(x as i32, y, &mut segments);
                 let &(_, to, value) = segments.iter().max_by_key(|s| s.1).expect("ground");
                 let rgb = match value {
+                    // Nothing above the floor: the sea.
+                    _ if to <= SEA => WATER_COLOUR,
                     WATER => WATER_COLOUR,
                     DIRT => 0x6B4F2E,
                     v => v & 0xFF_FFFF,
@@ -414,7 +414,7 @@ impl BigMap {
         let metadata = Self::metadata();
         let info = PackageInfo {
             size: [SIZE_XY as u32 * 2, SIZE_XY as u32 * 2, SIZE_Z as u32 * 2],
-            water_level: Some(WATER_TOP * 2 - 1),
+            water_level: None,
             metadata: &metadata,
         };
         roblox::build(&info, |cx, cy, cz| self.chunk(cx, cy, cz), &self.top_map())

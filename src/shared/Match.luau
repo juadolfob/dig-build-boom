@@ -869,7 +869,6 @@ function Match.snapshot(self: Match, p: Player): Protocol.Snapshot
 		+ (if m.aim then Protocol.P_AIM else 0)
 		+ (if b.hang then Protocol.P_HANG else 0)
 		+ (if b.climb then Protocol.P_CLIMB else 0)
-		+ (if PlayerSim.swimming(self.world, b) then Protocol.P_SWIM else 0)
 		+ (if t.primary then Protocol.P_PRIMARY else 0)
 		+ (if t.secondary then Protocol.P_SECONDARY else 0)
 		+ (if p.god then Protocol.P_GOD else 0)

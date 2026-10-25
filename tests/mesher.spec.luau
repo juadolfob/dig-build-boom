@@ -169,4 +169,152 @@ return function(test)
 		end
 		check.eq(Mesher.build(w, 0, 0, 2).opaque.count, 0, "empty air chunk")
 	end)
+
+	test("the bare floor is drawn as the sea: flat water colour, no corner shading", function()
+		local w = World.new(64, 64, 64)
+		cube(w, 20, 20, 2, 0xFFFFFF) -- a 1 m block standing in the sea
+		local q = Mesher.build(w, 0, 0, 0).opaque
+		local sea = 0
+		for i = 1, q.count do
+			local o = (i - 1) * 12
+			if q.dir[i] == 5 and q.pos[o + 3] == 1.0 then
+				sea += 1
+				for k = 0, 3 do
+					local r, g, b = q.col[o + k * 3 + 1], q.col[o + k * 3 + 2], q.col[o + k * 3 + 3]
+					check.near(r, 0x2E / 255, 0.002, "no darkening next to the block")
+					check.near(g, 0x6E / 255, 0.002)
+					check.near(b, 0xA8 / 255, 0.002)
+				end
+			end
+		end
+		check.truthy(sea > 0, "sea faces")
+	end)
+
+	-- Merging ----------------------------------------------------------------------------
+
+	local function axisOf(v: { number }): number
+		return if v[1] ~= 0 then 1 elseif v[2] ~= 0 then 2 else 3
+	end
+
+	-- The colour drawn at in-plane point (u, v) of face direction f and plane `plane`, as the
+	-- renderer's two triangles interpolate it; nil if no quad covers the point.
+	local function drawnColour(q: Mesher.Quads, f: number, plane: number, u: number, v: number): { number }?
+		local face = Mesher.FACES[f]
+		local na, ua, va = axisOf(face.n), axisOf(face.u), axisOf(face.v)
+		for i = 1, q.count do
+			if q.dir[i] ~= f then
+				continue
+			end
+			local base = (i - 1) * 12
+			if math.abs(q.pos[base + na] - plane) > 1e-9 then
+				continue
+			end
+			local slots, slotOf = {}, {}
+			local u0, v0, u1, v1 = math.huge, math.huge, -math.huge, -math.huge
+			for k = 1, 4 do
+				local o = base + (k - 1) * 3
+				local su, sv = face.corners[k][1], face.corners[k][2]
+				local slot = if su < 0 then (if sv < 0 then 1 else 4) else (if sv < 0 then 2 else 3)
+				slots[slot] = { q.col[o + 1], q.col[o + 2], q.col[o + 3] }
+				slotOf[k] = slot
+				u0, u1 = math.min(u0, q.pos[o + ua]), math.max(u1, q.pos[o + ua])
+				v0, v1 = math.min(v0, q.pos[o + va]), math.max(v1, q.pos[o + va])
+			end
+			if u > u0 and u < u1 and v > v0 and v < v1 then
+				local a, b = (u - u0) / (u1 - u0), (v - v0) / (v1 - v0)
+				local p00, p10, p11, p01 = slots[1], slots[2], slots[3], slots[4]
+				-- The renderer splits along corners 1–3, or 2–4 when flipped.
+				local d1 = if q.flip[i] then slotOf[2] else slotOf[1]
+				local mainDiagonal = d1 == 1 or d1 == 3
+				local out = {}
+				for c = 1, 3 do
+					if mainDiagonal then
+						out[c] = if a >= b
+							then p00[c] + a * (p10[c] - p00[c]) + b * (p11[c] - p10[c])
+							else p00[c] + b * (p01[c] - p00[c]) + a * (p11[c] - p01[c])
+					else
+						out[c] = if a + b <= 1
+							then p00[c] + a * (p10[c] - p00[c]) + b * (p01[c] - p00[c])
+							else p11[c] + (1 - a) * (p01[c] - p11[c]) + (1 - b) * (p10[c] - p11[c])
+					end
+				end
+				return out
+			end
+		end
+		return nil
+	end
+
+	test("merging: a flat coloured slab is one quad on top", function()
+		local w = World.new(64, 64, 64)
+		-- Away from the world's edges, which count as solid and shade corners next to them.
+		for cy = 2, 13 do
+			for cx = 2, 13 do
+				w:setCell(cx, cy, 3, Block.solid(0x808080))
+			end
+		end
+		local raw = Mesher.build(w, 0, 0, 0).opaque
+		local merged = Mesher.merge(raw)
+		local tops = 0
+		for i = 1, merged.count do
+			if merged.dir[i] == 5 and merged.pos[(i - 1) * 12 + 3] == 4 then
+				tops += 1
+			end
+		end
+		check.eq(tops, 1)
+		check.truthy(merged.count < raw.count / 10, `{merged.count} of {raw.count} quads`)
+	end)
+
+	test("merging never changes the colour drawn at any point", function()
+		local w = World.new(64, 64, 64)
+		local state = 12345
+		local function rand(n: number): number
+			state = (state * 1103515245 + 12345) % 2147483648
+			return state % n
+		end
+		-- Terraces of a few colours, some 0.5 m detail and a cave: plenty of corner shading.
+		local colours = { 0x808080, 0x808080, 0x9A7B5A, 0x5A8A3A }
+		for cy = 0, 15 do
+			for cx = 0, 15 do
+				local h = 2 + (cx // 4 + cy // 5) % 4 + (if rand(9) == 0 then 1 else 0)
+				for cz = 1, h do
+					w:setCell(cx, cy, cz, Block.solid(colours[rand(#colours) + 1]))
+				end
+			end
+		end
+		for _ = 1, 60 do
+			w:setRaw(rand(32), rand(32), 4 + rand(10), Block.solid(0xC04040))
+		end
+		for cx = 4, 9 do
+			w:setCell(cx, 7, 2, Block.AIR)
+		end
+		local raw = Mesher.build(w, 0, 0, 0).opaque
+		local merged = Mesher.merge(raw)
+		check.truthy(merged.count < raw.count, `{merged.count} of {raw.count}`)
+		-- Sample points inside every original quad.
+		local checked = 0
+		for i = 1, raw.count do
+			local f = raw.dir[i]
+			local face = Mesher.FACES[f]
+			local na, ua, va = axisOf(face.n), axisOf(face.u), axisOf(face.v)
+			local base = (i - 1) * 12
+			local u0, v0, u1, v1 = math.huge, math.huge, -math.huge, -math.huge
+			for k = 0, 3 do
+				u0, u1 = math.min(u0, raw.pos[base + k * 3 + ua]), math.max(u1, raw.pos[base + k * 3 + ua])
+				v0, v1 = math.min(v0, raw.pos[base + k * 3 + va]), math.max(v1, raw.pos[base + k * 3 + va])
+			end
+			for _, t in { { 0.5, 0.5 }, { 0.2, 0.7 }, { 0.8, 0.15 }, { 0.33, 0.9 } } do
+				local u, v = u0 + (u1 - u0) * t[1], v0 + (v1 - v0) * t[2]
+				local want = drawnColour(raw, f, raw.pos[base + na], u, v) :: { number }
+				local got = drawnColour(merged, f, raw.pos[base + na], u, v)
+				assert(got, `quad {i}: point not covered after merging`)
+				for c = 1, 3 do
+					if math.abs(got[c] - want[c]) > 1 / 255 then
+						error(`quad {i} (dir {f}): colour {got[c]} instead of {want[c]}`)
+					end
+				end
+				checked += 1
+			end
+		end
+		check.truthy(checked > 1000, `{checked} points`)
+	end)
 end

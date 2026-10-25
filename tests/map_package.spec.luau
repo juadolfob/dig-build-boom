@@ -7,6 +7,7 @@ local fs = require("@lune/fs")
 local serde = require("@lune/serde")
 local Base64 = require("../src/shared/Base64")
 local MapPackage = require("../src/shared/MapPackage")
+local World = require("../src/shared/World")
 local check = require("./lib/check")
 
 local DIR = "maps/testbed"
@@ -44,7 +45,7 @@ return function(test)
 		local world, header = loadTestbed()
 		local summary = serde.decode("json", fs.readFile("tests/fixtures/testbed-summary.json"))
 		check.eq(header.name, "Testbed")
-		check.eq(world.waterLevel, 14)
+		check.eq(header.waterLevel, nil, "the water is the floor")
 
 		local counts = { [0] = 0, 0, 0, 0 }
 		for z = 0, world.sizeZ - 1 do
@@ -84,8 +85,8 @@ return function(test)
 				local rgb, height = pixel(x, y)
 				local z, value = world:topBlock(x * 2, y * 2)
 				check.eq(height, z // 2, `height at {x},{y}`)
-				if value == 0x01000000 then
-					check.eq(rgb, 0x2E6EA8, `water at {x},{y}`)
+				if z < World.FLOOR_LAYERS then
+					check.eq(rgb, 0x2E6EA8, `sea at {x},{y}`)
 				elseif bit32.rshift(value, 24) == 2 then
 					check.eq(rgb, bit32.band(value, 0xFFFFFF), `colour at {x},{y}`)
 				end

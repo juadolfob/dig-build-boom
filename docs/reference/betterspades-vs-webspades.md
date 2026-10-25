@@ -28,7 +28,7 @@ WebSpades side: change `define-core-foundation` (not yet archived).
 | Block contents | Air or solid + 24-bit colour | Air or solid + 24-bit RGB | ✅ Same |
 | Block health | 100 HP per block, damage stored separately, cracks fade after 10 s (`map.c` `map_damage`) | Not specified | ❓ Gap (needed for digging and shooting blocks) |
 | Indestructible bottom | Bottom **2 layers = 2 m** (destroy only if `y > 1`; this is the water layer) | Bottom **2 layers = 1 m** | ⚠️ Conflict: imported maps would have a breakable half of the water/floor. Use **1 m in AoS = 2 m (4 blocks)** |
-| Water | Bottom layer is water: wading at `z > 61`, ×6 friction, separate sounds, grenades splash (`player.c`, `grenade.c`) | Not specified | ❓ Gap |
+| Water | Bottom layer is water: wading at `z > 61`, ×6 friction, separate sounds, grenades splash (`player.c`, `grenade.c`) | The indestructible floor is the sea; wading within 0.5 m of it with friction 6 (`aos-water`); no sounds yet | ✅ Same (sounds later) |
 | Outside the map horizontally | Solid (`player_clipbox`) | Solid | ✅ Same |
 | Above the map | Air | Air | ✅ Same |
 | Below the map | Solid | Solid | ✅ Same |

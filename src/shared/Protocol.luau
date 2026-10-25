@@ -509,7 +509,7 @@ Protocol.P_SPRINT = 4
 Protocol.P_AIM = 8
 Protocol.P_HANG = 16
 Protocol.P_CLIMB = 32
-Protocol.P_SWIM = 64
+-- 64 was swimming, before water became the AoS bottom layer.
 Protocol.P_PRIMARY = 128
 Protocol.P_SECONDARY = 256
 Protocol.P_GOD = 512

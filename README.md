@@ -11,7 +11,7 @@ The behaviour is defined spec-first with [OpenSpec](https://github.com/Fission-A
 
 | Path | What |
 |---|---|
-| `src/shared` | Pure Luau rules shared by server and client: world, map package, movement (with swimming and ledge grab), raycasts, tools, grenades, protocol, mesher, the authoritative match, the client session |
+| `src/shared` | Pure Luau rules shared by server and client: world, map package, movement (with AoS water and ledge grab), raycasts, tools, grenades, protocol, mesher, the authoritative match, the client session |
 | `src/common` | Roblox helpers used by both sides (map loading, units) |
 | `src/server` | Server script: remotes, 60 Hz loop, players, settings storage, game configuration |
 | `src/client` | Client scripts: renderer (editable meshes), controls, camera, first-person models, characters, effects, HUD |

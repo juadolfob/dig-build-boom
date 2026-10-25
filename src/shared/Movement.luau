@@ -1,8 +1,8 @@
 --!strict
 --!native
 -- Player movement (see `player/movement`): the AoS 0.75 model in meters on a fixed 1/60 s
--- tick, plus floating, climbing out of water and ledge grabs. Server (authority) and client
--- (prediction) run exactly this code on the same inputs.
+-- tick, with AoS water (the bottom layer of the world, where players wade) and ledge grabs.
+-- Server (authority) and client (prediction) run exactly this code on the same inputs.
 --
 -- Positions are the bottom centre of the player's box in meters, +Z up; velocities are m/s.
 
@@ -18,6 +18,8 @@ local MAX_SUBSTEP = BLOCK * 0.5
 
 Movement.TICK = 1 / 60
 Movement.SKIN = SKIN
+-- The bottom layer of the world is water, as in AoS: its top is the water surface (m).
+Movement.WATER_SURFACE = World.FLOOR_LAYERS * BLOCK
 
 export type Params = {
 	halfWidth: number,
@@ -31,7 +33,6 @@ export type Params = {
 	sneakFactor: number,
 	crouchFactor: number,
 	airFactor: number,
-	swimFactor: number,
 	groundFriction: number,
 	waterFriction: number,
 	airFriction: number,
@@ -44,11 +45,7 @@ export type Params = {
 	landingSlowdownSpeed: number,
 	fallDamageSpeed: number,
 	fallDamageScale: number,
-	swimSinkSpeed: number,
-	swimRiseSpeed: number,
-	diveSpeed: number,
-	floatEyeAboveSurface: number,
-	waterExitHeight: number,
+	wadeDepth: number,
 	grabMinAboveFeet: number,
 	grabReachAboveHead: number,
 	ledgeInset: number,
@@ -69,7 +66,6 @@ Movement.AOS = table.freeze({
 	sneakFactor = 0.5,
 	crouchFactor = 0.3,
 	airFactor = 0.1,
-	swimFactor = 0.5,
 	groundFriction = 4.0,
 	waterFriction = 6.0,
 	airFriction = 1.0,
@@ -82,11 +78,8 @@ Movement.AOS = table.freeze({
 	landingSlowdownSpeed = 7.68,
 	fallDamageSpeed = 18.56,
 	fallDamageScale = 4.0,
-	swimSinkSpeed = 1.0,
-	swimRiseSpeed = 2.0,
-	diveSpeed = 2.0,
-	floatEyeAboveSurface = 0.5,
-	waterExitHeight = 1.0,
+	-- Feet this close above the water surface wade (water friction).
+	wadeDepth = 0.5,
 	grabMinAboveFeet = 1.0,
 	grabReachAboveHead = 0.3,
 	ledgeInset = 0.5,
@@ -121,7 +114,7 @@ export type Ledge = {
 	top: number,
 }
 
--- A scripted climb (out of water or up from a ledge): rise first, then move over the top.
+-- A scripted climb up from a ledge: rise first, then move over the top.
 export type Climb = {
 	fromX: number,
 	fromY: number,
@@ -469,17 +462,6 @@ local function ledgeStillThere(world: World.World, ledge: Ledge): boolean
 		and not blockAt(world, ledge.axis, ledge.layer, ledge.lat, ledge.topBlock + 1)
 end
 
--- Whether a solid block is right in front of the player at chest height.
-local function wallInFront(world: World.World, body: Body, p: Params, yaw: number): boolean
-	local axis, sign = Movement.facingAxis(yaw)
-	local along = if axis == 1 then body.x else body.y
-	local lateral = if axis == 1 then body.y else body.x
-	local face = along + sign * (p.halfWidth + 0.05)
-	local layer = math.floor(face / BLOCK)
-	local z = math.floor((body.z + Movement.height(body, p) * 0.5) / BLOCK)
-	return blockAt(world, axis, layer, math.floor(lateral / BLOCK), z)
-end
-
 local function startClimb(world: World.World, body: Body, p: Params, ledge: Ledge, events: Events)
 	local nearFace = if ledge.sign > 0 then ledge.layer * BLOCK else (ledge.layer + 1) * BLOCK
 	local centre = nearFace + ledge.sign * p.ledgeInset
@@ -575,40 +557,18 @@ function Movement.tick(world: World.World, body: Body, input: Input, p: Params):
 
 	updateCrouch(world, body, input.crouch, p)
 
-	local _, _, ez = Movement.eye(body, p)
-	local bx, by = math.floor(body.x / BLOCK), math.floor(body.y / BLOCK)
-	local submerged = world:isWater(bx, by, math.floor(ez / BLOCK))
-	local feetBlock = math.floor((body.z + 0.05) / BLOCK)
-	local surface = world:waterSurface(bx, by, feetBlock)
-	-- Deep enough to float: the feet sit below the line where the eye is 0.5 m above water.
-	local floatLine = if surface then surface + p.floatEyeAboveSurface - Movement.eyeHeight(body, p) else nil
-	local deep = floatLine ~= nil and body.z <= floatLine + 1e-6
-	local floating = deep and not input.crouch
-	local inWater = submerged or deep
-
-	-- Climbing out of the water, or pushing up a wall that is too high (while the feet are
-	-- still in the water).
-	local pushing = false
-	if surface and input.jump and input.forward and (inWater or body.z < surface) then
-		local ledge = Movement.findLedge(world, body, p, input.yaw)
-		if ledge and ledge.top - surface <= p.waterExitHeight + 1e-6 then
-			startClimb(world, body, p, ledge, events)
-			return events
-		end
-		pushing = body.z < surface and wallInFront(world, body, p, input.yaw)
-	end
+	-- Wading in the water at the bottom of the world.
+	local wading = body.z <= Movement.WATER_SURFACE + p.wadeDepth
 
 	-- Jumping.
-	if input.jump and body.grounded and not inWater then
+	if input.jump and body.grounded then
 		body.vz = p.jumpSpeed
 		body.grounded = false
 	end
 
 	-- Acceleration from movement keys.
 	local factor
-	if inWater then
-		factor = p.swimFactor
-	elseif not body.grounded then
+	if not body.grounded then
 		factor = p.airFactor
 	elseif body.crouched then
 		factor = p.crouchFactor
@@ -634,27 +594,13 @@ function Movement.tick(world: World.World, body: Body, input: Input, p: Params):
 	body.vx += (fx * along + rx * side) * a
 	body.vy += (fy * along + ry * side) * a
 
-	-- Vertical forces.
-	if pushing then
-		body.vz = p.swimRiseSpeed
-	elseif deep and input.crouch then
-		body.vz = -p.diveSpeed
-	elseif floating then
-		-- Buoyancy: rise at up to 2 m/s, landing exactly on the float line.
-		body.vz = math.min(p.swimRiseSpeed, ((floatLine :: number) - body.z) / dt)
-	elseif submerged then
-		body.vz = if input.crouch
-			then -p.diveSpeed
-			elseif input.jump then p.swimRiseSpeed
-			else -p.swimSinkSpeed
-	else
-		body.vz -= p.gravity * dt
-		body.vz /= 1 + p.verticalDrag * dt
-	end
+	-- Gravity.
+	body.vz -= p.gravity * dt
+	body.vz /= 1 + p.verticalDrag * dt
 
 	-- Horizontal friction.
 	local k
-	if inWater or surface ~= nil then
+	if wading then
 		k = p.waterFriction
 	elseif body.grounded then
 		k = p.groundFriction

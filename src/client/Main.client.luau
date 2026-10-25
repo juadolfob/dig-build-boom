@@ -323,17 +323,13 @@ local function frame(dt: number)
 		local focus = session:focusPoints()[1]
 		CameraRig.overview(camera, world, session.now, focus and focus[1], focus and focus[2])
 	end
-	local camX, camY, camZ = Units.fromRoblox(camera.CFrame.Position)
+	local camX, camY = Units.fromRoblox(camera.CFrame.Position)
 	for _, collapse in session:takeCollapses() do
 		falling:add(world, collapse, camX, camY)
 	end
 	falling:update(dt)
 	renderer:update(camX, camY)
-	effects:fog(
-		session.fogColour,
-		world:isWater(math.floor(camX / 0.5), math.floor(camY / 0.5), math.floor(camZ / 0.5)),
-		camera.CFrame.Position
-	)
+	effects:fog(session.fogColour, camera.CFrame.Position)
 
 	-- First-person tool.
 	local firstPerson = alive and not settings.thirdPerson
@@ -392,7 +388,6 @@ local function frame(dt: number)
 			+ (if controls.held.sprint and not b.crouched then Protocol.P_SPRINT else 0)
 			+ (if b.hang then Protocol.P_HANG else 0)
 			+ (if b.climb then Protocol.P_CLIMB else 0)
-			+ (if PlayerSim.swimming(world, b) then Protocol.P_SWIM else 0)
 			+ (if controls.held.primary then Protocol.P_PRIMARY else 0)
 		local climb = b.climb
 		characters:draw(session.myId :: number, {
