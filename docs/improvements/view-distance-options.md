@@ -7,7 +7,7 @@ In October 2026 the client's editable-mesh budget limited how much of the world 
 - **No custom shaders, compute or render-to-texture** (apart from ViewportFrames, which are UI). GPU voxel techniques such as raymarching or meshing on the GPU are impossible.
 - **Editable meshes** share a client budget that depends on the device. On a desktop it holds about 70 000 triangles of fixed-size meshes, and each dynamic mesh alive takes a flat ~10 000 (at most 8). A mesh holds at most 20 000 triangles.
 - **Parts and MeshParts cloned from one mesh** take nothing from that budget (the distant boxes rely on this).
-- **Baked content** (`AssetService:CreateDataModelContentAsync`, since May 2026) takes nothing from the budget. It is paged to disk at about 50 bytes per triangle, and a discarded bake keeps its space until the session ends.
+- **Baked content** (`AssetService:CreateDataModelContentAsync`, since May 2026) takes nothing from the budget. It is paged to disk at about 50 bytes per triangle, and a discarded bake keeps its space until the session ends. A baked part is first drawn one frame after it is added, so the part it replaces must stay a few frames longer, or the chunk flickers.
 - **Published games** need "Allow Mesh & Image APIs" (Game Settings → Security) for any editable mesh, which takes a 13+, ID-verified owner.
 
 Measurements: `openspec/changes/fit-mesh-budget/design.md` and `openspec/changes/bake-chunk-meshes/design.md`.

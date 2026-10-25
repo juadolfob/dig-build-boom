@@ -11,6 +11,7 @@ Verification tags: **[lune]** automated Lune tests · **[check]** StyLua + luau-
 - [x] 2.2 Changed chunks first in the build queue; chunks out of view parked until their region unloads **[check]**
 - [x] 2.3 Capacity for editable meshes only, a drawn-triangle limit while baking, fallback after 3 failed bakes **[check]**
 - [x] 2.4 Overlay: drawn and editable triangles, parked chunks, baking state **[check]**
+- [x] 2.5 No flicker: parts replaced by baked ones stay 3 frames and 50 ms; chunks shown for the first time keep the distant boxes for 3 frames; A/B measured in Studio (6 of 6 swaps flickered before, 0 of 12 after) **[studio]**
 
 ## 3. Docs
 

@@ -27,6 +27,13 @@ Studio playtests on a desktop, run through the Studio MCP server on 2026-10-24:
 
 A DevForum post reports `CreateMeshPartAsync` blocking the main thread for about 22 ms per call. Here the calls yielded instead, and frames kept their pace.
 
+Drawing, measured with `Stats.SceneTriangleCount` each frame in a playtest (2026-10-25):
+- a part on an editable mesh is drawn on the first frame after it is added, and a removed part disappears on the first frame;
+- a baked part is first drawn one frame later, whether 1 or 8 are added at once;
+- so replacing a chunk's parts with baked ones in the same frame left the chunk missing for exactly one frame, in 6 of 6 swaps (players saw whole chunks flicker during destruction, and 8 s later when changed chunks were baked);
+- keeping the old parts 3 frames and at least 50 ms after the baked ones are added: no gap in 12 of 12 swaps;
+- a baked part stays drawn after its source mesh is destroyed, including a fixed-size source still shown by another part (watched for 12 s).
+
 Views from the map centre (merged quads × 2): Mesa needs 75 000 triangles to 110 m and 126 000 to 128 m; the 2 km map 46 000 and 62 000.
 
 ## Decisions
@@ -62,7 +69,11 @@ While baking, the plan keeps every chunk in view, up to 600 000 drawn triangles 
 
 If 3 bakes fail in a row (a `CreateContentResult` other than Success: permission denied, storage limit exceeded, upload failed, unknown), baking stops for the session with a warning. Every chunk is then kept editable, ranked and fitted to the capacity, as in `fit-mesh-budget`.
 
-### 7. The view distance and the boxes stay
+### 7. Replaced parts stay until the baked ones are drawn
+
+When baked parts replace a chunk's parts (a settled chunk rebuilt, or a changed chunk baked), the old parts and their editable meshes are destroyed 3 frames and at least 50 ms later (`RETIRE_FRAMES`, `RETIRE_SECONDS`). For those frames old and new overlap: identical where nothing changed, and where blocks changed, the old faces linger for about 50 ms. A chunk shown for the first time, or brought back from parking, keeps the distant boxes for the same 3 frames.
+
+### 8. The view distance and the boxes stay
 
 The fog is unchanged: BetterSpades' EXP2 fog is 98 % opaque at 128 m, and the linear fog to 110 m matches it (`match-betterspades-look`), so drawing further would show nothing. The distant boxes stay as placeholders for columns not built yet and for what a device can't draw.
 

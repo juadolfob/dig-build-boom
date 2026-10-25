@@ -74,6 +74,11 @@ Renderer.BAKE_FAILURES = 3
 -- Most triangles drawn at once while baking: baked meshes take nothing from the budget, but
 -- the device still draws them. The ranking leaves the rest to the distant terrain.
 Renderer.MAX_DRAWN = 600000
+-- A baked part is first drawn one frame after it is added, while a removed part disappears at
+-- once (measured with `Stats.SceneTriangleCount`). So parts replaced by baked ones stay this
+-- many frames, and at least this long (s), or the chunk would vanish for a frame.
+Renderer.RETIRE_FRAMES = 3
+Renderer.RETIRE_SECONDS = 0.05
 -- Assumed triangles of a chunk that was never meshed (the average on Mesa after merging).
 Renderer.GUESS_TRIANGLES = 400
 -- Built chunks rank as if this much nearer, so chunks at the edge of the view cone don't flip
@@ -124,6 +129,9 @@ type ChunkState = {
 	-- Being baked from its editable meshes; out of view (parts hidden but kept).
 	cooling: boolean,
 	parked: boolean,
+	-- Frame (`frames`) from which its parts are surely drawn: baked parts show a frame late, so
+	-- the distant terrain keeps covering a chunk shown for the first time until then.
+	shownFrom: number,
 	-- Triangles the chunk had when last meshed (nil if never), its distance and rank (m).
 	lastTriangles: number?,
 	dist: number,
@@ -139,6 +147,9 @@ export type Renderer = typeof(setmetatable(
 		chunks: { [number]: ChunkState },
 		-- Chunks holding editable meshes, by key.
 		hot: { [number]: ChunkState },
+		-- Parts replaced by baked ones (and the editable meshes behind them), kept until the
+		-- baked ones are drawn (see RETIRE_FRAMES).
+		retired: { { parts: { MeshPart }, meshes: { EditableMesh }, frames: number, at: number } },
 		queue: { ChunkState },
 		inFlight: number,
 		-- Whether chunks are baked (false after BAKE_FAILURES failures in a row), and that count.
@@ -154,8 +165,10 @@ export type Renderer = typeof(setmetatable(
 		planFx: number,
 		planFy: number,
 		plannedAt: number,
-		-- When `update` last ran (os.clock()), to size the build budget to the frame.
+		-- When `update` last ran (os.clock()), to size the build budget to the frame, and how many
+		-- times it has run.
 		lastUpdate: number,
+		frames: number,
 		-- Editable-mesh triangles that fit the budget (learned), and when it last changed.
 		capacity: number,
 		capacityChangedAt: number,
@@ -190,6 +203,7 @@ function Renderer.new(
 		folder = folder,
 		chunks = {},
 		hot = {},
+		retired = {},
 		queue = {},
 		inFlight = 0,
 		baking = true,
@@ -203,6 +217,7 @@ function Renderer.new(
 		planFy = 0,
 		plannedAt = 0,
 		lastUpdate = 0,
+		frames = 0,
 		capacity = Renderer.START_CAPACITY,
 		capacityChangedAt = os.clock(),
 		unwanted = 0,
@@ -489,18 +504,38 @@ local function makeParts(
 	return parts, meshes, nil
 end
 
-local function clearChunk(self: Renderer, c: ChunkState)
+-- Destroy parts and the editable meshes behind them, or, when baked parts replace them
+-- (`untilBakedShow`), a few frames later, once the baked ones are drawn.
+local function release(
+	self: Renderer,
+	parts: { MeshPart },
+	meshes: { EditableMesh },
+	untilBakedShow: boolean?
+)
+	if untilBakedShow and #parts > 0 then
+		table.insert(self.retired, {
+			parts = parts,
+			meshes = meshes,
+			frames = Renderer.RETIRE_FRAMES,
+			at = os.clock() + Renderer.RETIRE_SECONDS,
+		})
+		return
+	end
+	for _, part in parts do
+		part:Destroy()
+	end
+	for _, mesh in meshes do
+		mesh:Destroy()
+	end
+end
+
+local function clearChunk(self: Renderer, c: ChunkState, untilBakedShow: boolean?)
 	self.triangles -= c.triangles
 	self.editableTriangles -= c.editable
 	self.meshCount -= #c.meshes
 	c.triangles, c.editable = 0, 0
 	self.hot[c.key] = nil
-	for _, part in c.parts do
-		part:Destroy()
-	end
-	for _, mesh in c.meshes do
-		mesh:Destroy()
-	end
+	release(self, c.parts, c.meshes, untilBakedShow)
 	c.parts, c.meshes = {}, {}
 end
 
@@ -624,7 +659,12 @@ function Renderer.buildChunk(self: Renderer, c: ChunkState)
 			p:PivotTo(centre)
 			p.Parent = if c.parked then nil else self.folder
 		end
-		clearChunk(self, c)
+		-- Baked parts show a frame late: the old ones stay until then, and a chunk shown for the
+		-- first time stays covered by the distant terrain until then.
+		if not editable and #parts > 0 and #c.parts == 0 then
+			c.shownFrom = self.frames + Renderer.RETIRE_FRAMES
+		end
+		clearChunk(self, c, not editable)
 		c.parts, c.meshes = parts, meshes
 		c.built = version
 		c.triangles = triangles
@@ -704,12 +744,13 @@ function Renderer.planCapacity(self: Renderer): number
 	return if self.baking then Renderer.MAX_DRAWN else self.capacity
 end
 
--- Whether chunk column (cx, cy) is fully drawn in detail (every chunk of it built and kept).
+-- Whether chunk column (cx, cy) is fully drawn in detail (every chunk of it built, kept, and
+-- drawn: see `shownFrom`).
 function Renderer.columnDetailed(self: Renderer, cx: number, cy: number): boolean
 	local maxZ = (self.world.cellsZ - 1) // CHUNK
 	for cz = 0, maxZ do
 		local c = self.chunks[chunkKey(cx, cy, cz)]
-		if not c or c.built == 0 then
+		if not c or c.built == 0 or c.shownFrom > self.frames then
 			return false
 		end
 	end
@@ -751,6 +792,7 @@ function Renderer.plan(self: Renderer, camX: number, camY: number, fx: number, f
 							coldUntil = 0,
 							cooling = false,
 							parked = false,
+							shownFrom = 0,
 							lastTriangles = nil,
 							dist = dist,
 							eff = eff,
@@ -772,6 +814,7 @@ function Renderer.plan(self: Renderer, camX: number, camY: number, fx: number, f
 				for _, p in c.parts do
 					p.Parent = self.folder
 				end
+				c.shownFrom = self.frames + Renderer.RETIRE_FRAMES
 			end
 			table.insert(list, c)
 		elseif not c.parked then
@@ -882,12 +925,8 @@ local function cool(self: Renderer, c: ChunkState)
 		for _, p in parts do
 			p.Parent = if c.parked then nil else self.folder
 		end
-		for _, p in oldParts do
-			p:Destroy()
-		end
-		for _, m in meshes do
-			m:Destroy()
-		end
+		-- The editable parts stay until the baked ones are drawn.
+		release(self, oldParts, meshes, true)
 		self.editableTriangles -= c.editable
 		self.meshCount -= #meshes
 		c.parts, c.meshes, c.editable = parts, {}, 0
@@ -927,6 +966,16 @@ end
 -- and build wanted ones within the time budget.
 function Renderer.update(self: Renderer, camX: number, camY: number, fx: number, fy: number)
 	local now = os.clock()
+	self.frames += 1
+	-- Parts replaced by baked ones go once those are drawn.
+	for i = #self.retired, 1, -1 do
+		local r = self.retired[i]
+		r.frames -= 1
+		if r.frames <= 0 and now >= r.at then
+			release(self, r.parts, r.meshes)
+			table.remove(self.retired, i)
+		end
+	end
 	-- Now and then try a bigger capacity: while chunks are left out, or, when baking, until it
 	-- is back where it started after a budget failure.
 	local wantsMore = if self.baking then self.capacity < Renderer.START_CAPACITY else self.unwanted > 0
@@ -976,6 +1025,10 @@ function Renderer.destroy(self: Renderer)
 	for _, c in self.chunks do
 		clearChunk(self, c)
 	end
+	for _, r in self.retired do
+		release(self, r.parts, r.meshes)
+	end
+	self.retired = {}
 	self.folder:Destroy()
 end
 
