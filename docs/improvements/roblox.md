@@ -3,15 +3,9 @@
 Collected while building the Roblox version (`pivot-to-roblox` and the three changes on top of it). The other files in this folder were written for the Rust prototype; their ideas still apply where noted.
 
 ## Measure first (needs Studio)
-- **EditableMesh client memory budget is undocumented.** Measured in a Studio playtest with `scripts/mesh-probe` (Studio 0.743):
-  - a client may hold only **8 dynamic meshes**, whether empty or at the 19 800-triangle maximum;
-  - **fixed-size copies** (`CreateEditableMeshAsync(Content.fromObject(mesh), { FixedSize = true })`) are charged by size: 100 copies of 500 triangles fit (the probe's cap), but only 3 of 19 800 triangles with 4 unshared vertices per quad;
-  - a MeshPart goes blank once its editable mesh is destroyed, so each shown chunk keeps one.
-
-  The renderer therefore builds each mesh dynamic, keeps a fixed-size copy, shares vertices and colours, and shrinks the view distance when the budget is full (shown in the F3 overlay). Still to measure: how far the testbed and an imported classic map (Mesa: about 77 000 quads within 72 m of the centre) get, and the budget on phones. If classic maps don't fit at 128 m, merge neighbouring faces with equal corner colours (below). Files: `src/client/Renderer.luau`.
-- **Mesh creation cost.** Each quad takes about 10 API calls (AddTriangle, SetFaceColors, SetFaceNormals, SetFaceUVs, plus shared AddVertex/AddColor). If chunk builds are slow:
-  - merge neighbouring faces whose four corner colours are equal;
-  - move face generation (`Shared.Mesher`) into Parallel Luau actors.
+- **Editable-mesh budget and frame rate on phones.** On a desktop the client budget holds about 70 000 triangles of fixed-size meshes, plus ~10 000 per dynamic mesh alive (`fit-mesh-budget` design), and baked chunk meshes take nothing from it (`bake-chunk-meshes`). Still to measure on a phone: the budget, which now only bounds recently changed chunks and builds in flight, and the frame rate with the whole 110 m view in detail. If phones struggle, see [view-distance-options.md](view-distance-options.md). Files: `src/client/Renderer.luau`.
+- **Disk used by baked content.** Each bake takes about 50 bytes per triangle in `%LOCALAPPDATA%\Roblox\rbx-storage-sc` until the session ends, even once discarded. Measure a long match with heavy destruction. If it grows too much, bake changed chunks less often (`COOL_AFTER`). Files: `src/client/Renderer.luau`.
+- **Mesh creation cost.** Filling an editable mesh takes about 3.4 ms of API calls per 1 200 triangles (AddTriangle, SetFaceColors, SetFaceNormals, SetFaceUVs, plus shared AddVertex/AddColor), on top of `Shared.Mesher`. Now that the budget no longer limits the view, this sets how fast it fills in. If that's too slow, see "Faster meshing" in [view-distance-options.md](view-distance-options.md).
 - **Lighting look.** Vertex colours are multiplied by Roblox's lighting. Check that the flat Lighting setup in `default.project.json` shows colours as baked. If the `Voxel` technology is retired, switch to whatever keeps flat ambient.
 - **View model and character proportions** were drawn from screenshots. Put them side by side with `docs/reference/screenshots/` and tune the numbers at the top of `src/client/ViewModel.luau` and `src/client/Models.luau`.
 
@@ -27,7 +21,6 @@ Collected while building the Roblox version (`pivot-to-roblox` and the three cha
 - Blood or hit particles: settle the maturity questionnaire first (see the `pivot-to-roblox` design).
 - Water colour from the map's metadata (currently fixed in `Shared.Mesher`).
 - **Ledge grab reach (3.0 m above the feet) lets players get over walls about 4.6 m tall** with a jump. If walls stop mattering, lower `grabReachAboveHead`. Files: `src/shared/Movement.luau`.
-- **Mesh budget:** after `fit-mesh-budget`, Mesa needs about 74 000 triangles for the full 110 m view, right at the desktop budget. If phones have less, or maps get busier, pack chunks into dynamic meshes edited in place (twice as efficient, see the `fit-mesh-budget` design) or draw distant chunks with flat shading.
 
 ## Netcode
 - **`math.sin` and `math.cos` may differ by an ulp between x86 and ARM.** Reconciliation absorbs this. If the debug overlay shows corrections on phones, switch movement to fixed polynomial approximations.

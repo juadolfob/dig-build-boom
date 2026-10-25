@@ -33,7 +33,7 @@ bash scripts/build.sh
 ```
 
 1. Open `build/webspades.rbxl` in Roblox Studio.
-2. In **Game Settings → Security**, turn on **Allow Mesh / Image APIs**. The world is drawn with editable meshes; without this setting nothing renders.
+2. In **Game Settings → Security**, turn on **Allow Mesh / Image APIs**. The world is drawn with editable meshes; without this setting nothing renders. For a published game, Roblox only allows it when the owner is 13+ and ID-verified.
 3. Optional: turn on **Enable Studio Access to API Services** so settings save.
 4. Press **Play**. For two players, use **Test → Clients and Servers → 2 Players**.
 

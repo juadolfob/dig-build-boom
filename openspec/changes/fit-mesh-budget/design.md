@@ -83,5 +83,7 @@ The renderer keeps kept-mesh triangles under a capacity: 60 000 at first; when t
 
 ## Later
 
+`bake-chunk-meshes` takes settled chunks out of the budget altogether (baked static content), so decisions 4 to 6 now only apply when baking fails. The ideas below, and the others that were compared, are kept in `docs/improvements/view-distance-options.md`.
+
 - **Dynamic pages:** a full dynamic mesh (19 800 triangles for ~10 000 of budget) is twice as efficient as fixed-size copies. Packing chunks into up to 7 dynamic meshes edited in place would allow ~140 000 triangles, at the cost of in-place face removal and bounds handling. Worth it if bigger views or busier maps need it.
 - **Flat shading far away:** colours at 4 bits and no corner shading beyond 72 m saves another 15 % on Mesa, but chunks would have to be rebuilt as the camera moves.
