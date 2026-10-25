@@ -186,6 +186,9 @@ local function onPlayerAdded(player: Player)
 	byId[pid] = player
 	idOf[player] = pid
 	match:join(pid, nameOf(player), godAllowed(player))
+	if GameConfig.godModeInStudio and RunService:IsStudio() then
+		match:setGod(match.players[pid], true)
+	end
 	-- Both players sharing a display name are shown with their usernames.
 	for other, otherId in idOf do
 		if other ~= player and other.DisplayName == player.DisplayName then

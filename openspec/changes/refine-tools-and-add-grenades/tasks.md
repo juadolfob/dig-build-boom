@@ -12,6 +12,7 @@ Verification tags: **[lune]** automated Lune tests · **[check]** StyLua + luau-
 - [x] 2.1 Spade: cube damage on primary, one-hit carve on secondary (players block it), refunds in units **[check]**
 - [x] 2.2 Grenades: throw from tool actions, flight per tick, explosion damage and crater, broadcasts, kill cause **[check]**
 - [x] 2.3 God mode: permission (Studio or developer list), request handling, damage immunity, refills, "is in god mode" message throttle, tag broadcast **[check]**
+- [x] 2.4 God mode key (G) and Studio playtests starting in god mode (`godModeInStudio`) **[check]**
 
 ## 3. Client
 

@@ -37,6 +37,7 @@ Settings.ACTIONS = {
 	{ name = "menu", label = "Game menu", key = "F1" },
 	{ name = "thirdPerson", label = "Third person", key = "F5" },
 	{ name = "debug", label = "Debug overlay", key = "F3" },
+	{ name = "god", label = "God mode", key = "G" },
 } :: { Action }
 
 export type Data = {

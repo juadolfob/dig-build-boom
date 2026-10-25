@@ -198,6 +198,9 @@ local function handleKeys()
 		hud:buildMenu()
 		save()
 	end
+	if controls:take("god") and session.godAllowed then
+		session:setGod(not session.tools.god)
+	end
 	local toolKeys: { [string]: number } =
 		{ spade = Tools.SPADE, blocks = Tools.BLOCK, gun = Tools.GUN, grenades = Tools.GRENADE }
 	for action, tool in toolKeys do

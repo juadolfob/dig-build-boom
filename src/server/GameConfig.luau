@@ -8,6 +8,9 @@ return {
 	fogColour = nil :: number?,
 	-- Roblox user ids allowed to use god mode on live servers (always allowed in Studio).
 	developers = {} :: { number },
+	-- Start Studio playtests in god mode (endless ammo, blocks and grenades, no damage); G
+	-- toggles it.
+	godModeInStudio = true,
 	-- Malformed messages tolerated per player within the window before removing them.
 	maxMalformed = 20,
 	malformedWindow = 10,

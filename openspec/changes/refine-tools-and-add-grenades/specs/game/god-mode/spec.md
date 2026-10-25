@@ -16,11 +16,19 @@ God mode SHALL be available only where the server allows it: always in Roblox St
 - **THEN** the server ignores it and the player stays mortal
 
 ### Requirement: Switching god mode
-Allowed players SHALL be able to turn god mode on and off from the game menu at any time while in a match. The server SHALL confirm each change, and the HUD SHALL show "GOD" while it is on.
+Allowed players SHALL be able to turn god mode on and off from the game menu or with the god mode key (G by default, rebindable) at any time while in a match. In Studio playtests they SHALL start in god mode, unless the game configuration turns that off. The server SHALL confirm each change, and the HUD SHALL show "GOD" while it is on.
 
 #### Scenario: Turning it on
 - **WHEN** an allowed player turns god mode on
 - **THEN** within one second the HUD shows "GOD" and the effects apply
+
+#### Scenario: Toggle key
+- **WHEN** an allowed player in god mode presses G
+- **THEN** god mode turns off, and pressing G again turns it back on
+
+#### Scenario: Studio playtest starts in god mode
+- **WHEN** a developer starts a Studio playtest
+- **THEN** they join with god mode on
 
 ### Requirement: God mode effects
 While a player is in god mode, the server SHALL ignore all damage to them (weapons, spade, grenades, falls) and SHALL keep their magazine, reserve, block stock and grenade count full after every use. Damage they deal to others SHALL be unchanged.
