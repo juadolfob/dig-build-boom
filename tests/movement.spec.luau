@@ -400,16 +400,16 @@ return function(test)
 		check.falsy(e.grabbed)
 	end)
 
-	test("climbing up from a ledge takes 0.5 s and ends on top", function()
+	test("climbing up from a ledge takes 0.5 s of holding W and ends on top", function()
 		local w = wallWorld(8)
 		local b = jumpAndGrab(w)
-		local e = Movement.tick(w, b, input({ jump = true }), P)
+		local e = Movement.tick(w, b, forward(), P)
 		check.truthy(e.climbStarted)
 		local finished = false
-		for _ = 1, 30 do
-			finished = Movement.tick(w, b, input(), P).climbFinished or finished
+		for _ = 2, 30 do
+			finished = Movement.tick(w, b, forward(), P).climbFinished or finished
 		end
-		check.truthy(finished, "finished 0.5 s after pressing jump")
+		check.truthy(finished, "finished after 0.5 s of holding W")
 		check.near(b.z, GROUND + 4, 0.01)
 		check.near(b.x, 20.5, 0.01)
 		check.falsy(b.crouched)
@@ -421,10 +421,42 @@ return function(test)
 		fill(w, { 40, 0, 16 }, { 60, 255, 16 }, Block.DIRT) -- ceiling 2.0 m above the ledge
 		local b = jumpAndGrab(w)
 		check.truthy(b.hang ~= nil, "grabbed")
-		Movement.tick(w, b, input({ jump = true }), P)
-		run(w, b, input(), 0.5)
+		run(w, b, forward(), 0.5)
 		check.truthy(b.crouched)
 		check.near(b.z, GROUND + 4, 0.01)
+	end)
+
+	test("releasing W pauses the climb; jump doesn't climb", function()
+		local w = wallWorld(8)
+		local b = jumpAndGrab(w)
+		Movement.tick(w, b, input({ jump = true }), P)
+		check.truthy(b.hang ~= nil and b.climb == nil, "jump does nothing while hanging")
+		run(w, b, forward(), 10 * TICK)
+		check.truthy(b.climb ~= nil, "climbing")
+		local x, z = b.x, b.z
+		run(w, b, input(), 1)
+		check.eq(b.x, x, "paused")
+		check.eq(b.z, z, "paused")
+		local finished = false
+		for _ = 1, 20 do
+			finished = Movement.tick(w, b, forward(), P).climbFinished or finished
+		end
+		check.truthy(finished, "the remaining 20 ticks of holding W finish it")
+		check.near(b.z, GROUND + 4, 0.01)
+	end)
+
+	test("crouch in the middle of a climb drops back and lets go", function()
+		local w = wallWorld(8)
+		local b = jumpAndGrab(w)
+		local hangX, hangZ = b.x, b.z
+		run(w, b, forward(), 15 * TICK)
+		local e = Movement.tick(w, b, input({ crouch = true }), P)
+		check.truthy(e.released)
+		check.eq(b.x, hangX)
+		check.eq(b.z, hangZ)
+		check.truthy(b.climb == nil and b.hang == nil)
+		run(w, b, input(), 1)
+		check.falsy(Movement.bodyCollides(w, b, P), "fell clear of the wall")
 	end)
 
 	test("letting go with crouch, no instant regrab", function()

@@ -42,18 +42,22 @@ While hanging, the player SHALL NOT move or fall, SHALL be able to look around, 
 - **THEN** their view turns while their body stays in place
 
 ### Requirement: Climbing up from a ledge
-While hanging, pressing jump SHALL climb onto the ledge: the player moves up and over in 0.5 s and ends on top, 0.5 m in from the edge, standing if there is room and crouched otherwise.
+While hanging, holding forward (W) SHALL climb onto the ledge: the player moves up and over, the climb advancing only while forward is held, and after 0.5 s of holding they end on top, 0.5 m in from the edge, standing if there is room and crouched otherwise. Releasing forward SHALL pause the climb where it is. Jump does nothing while hanging.
 
 #### Scenario: Pulling up
-- **WHEN** a hanging player presses jump
+- **WHEN** a hanging player holds W
 - **THEN** 0.5 s later they are on top of the ledge
+
+#### Scenario: Pausing halfway
+- **WHEN** a climbing player releases W halfway up
+- **THEN** they stay where they are until they hold W again, and finish after the remaining 0.25 s
 
 #### Scenario: Low ceiling above the ledge
 - **WHEN** a hanging player climbs onto a ledge with 2.0 m of headroom
 - **THEN** they end up crouched on top
 
 ### Requirement: Letting go
-While hanging, pressing crouch or pressing the grab key again SHALL let go, and the player falls normally; they SHALL NOT grab again for 0.2 s. If any block of the ledge they hang from is removed, they SHALL let go.
+While hanging or climbing up, pressing crouch or pressing the grab key again SHALL let go (a climbing player first returns to where they hung), and the player falls normally; they SHALL NOT grab again for 0.2 s. If any block of the ledge they hang from is removed, they SHALL let go.
 
 #### Scenario: Dropping down
 - **WHEN** a hanging player presses crouch

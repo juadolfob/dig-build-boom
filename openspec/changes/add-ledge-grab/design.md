@@ -19,7 +19,8 @@ A jump lifts the feet 1.6 m, and the 1 m climb only steps up onto blocks at most
   - looking stays free, but movement and tool inputs are ignored;
   - the state is `hang = { ledge_z, dir }`.
 - **Leaving the hang:**
-  - **Jump** starts a climb to the top: 30 ticks, ending crouched or standing as above.
+  - **Holding forward (W)** climbs to the top: the climb advances one tick per tick W is held (30 in all) and pauses when it is released, ending crouched or standing as above. Holding W while jumping at a wall therefore grabs and pulls up in one fluid move.
+  - **Crouch or Grab** during the climb returns the player to the hanging spot and lets go (the scripted path may pass through the ledge, so letting go mid-way from there could leave the box in a block).
   - **Crouch or Grab** (a new press) lets go: normal falling resumes.
     - After letting go, a grab can't start again for 12 ticks, so the player doesn't instantly regrab.
   - If any block of the ledge disappears (digging, grenades), the player lets go.

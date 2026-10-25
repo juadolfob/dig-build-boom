@@ -8,7 +8,7 @@ This change first also added floating and swimming out of deep water. Water is t
 
 ## What Changes
 
-- **Ledge grab:** in the air, pressing or holding C grabs a ledge in front of the player within reach, between 1 m above their feet and 0.3 m above their head. While hanging they can look around but not use tools. Jump climbs up over 0.5 s; crouch or C again lets go.
+- **Ledge grab:** in the air, pressing or holding C grabs a ledge in front of the player within reach, between 1 m above their feet and 0.3 m above their head. While hanging they can look around but not use tools. Holding W climbs up (0.5 s of holding; releasing W pauses); crouch or C again lets go.
 - The hanging and climbing poses (both arms up) are drawn by the player models defined in `match-betterspades-look`.
 
 ## Capabilities

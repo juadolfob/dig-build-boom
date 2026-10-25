@@ -527,8 +527,18 @@ function Movement.tick(world: World.World, body: Body, input: Input, p: Params):
 		body.regrab -= 1
 	end
 
-	if body.climb then
-		advanceClimb(body, p, events)
+	-- Climbing up goes on only while forward is held. Crouch or a grab press drops back to the
+	-- hanging spot and lets go.
+	local climb = body.climb
+	if climb then
+		if input.crouch or grabPressed then
+			body.x, body.y, body.z = climb.fromX, climb.fromY, climb.fromZ
+			body.climb = nil
+			body.regrab = p.regrabTicks
+			events.released = true
+		elseif input.forward then
+			advanceClimb(body, p, events)
+		end
 		return events
 	end
 
@@ -538,8 +548,9 @@ function Movement.tick(world: World.World, body: Body, input: Input, p: Params):
 			body.hang = nil
 			body.regrab = p.regrabTicks
 			events.released = true
-		elseif input.jump then
+		elseif input.forward then
 			startClimb(world, body, p, hang, events)
+			advanceClimb(body, p, events)
 			return events
 		else
 			body.vx, body.vy, body.vz = 0, 0, 0

@@ -14,4 +14,5 @@ Verification tags: **[lune]** automated Lune tests · **[check]** StyLua + luau-
 
 - [x] 2.1 `Grab` action (default C) in the input frame and bindings **[check]**
 - [x] 2.2 Server: ignore tool inputs while hanging or climbing **[check]**
+- [x] 2.4 Climbing needs W held: pauses when released, crouch or C mid-climb drops back and lets go **[lune]**
 - [ ] 2.3 Studio playtest: grab a 4 m wall from a jump, grab the testbed quay from the sea, climb, let go, ledge dug away **[studio]**

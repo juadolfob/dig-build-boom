@@ -39,7 +39,8 @@ Status: ✅ specified · 📝 in an open change · 🗓️ planned change · ⛔
 | D17 | Grenades | AoS rules: 3 per life (key 4), 3 s fuse with cooking, 32 m/s throw, bounce × 0.36, 4096/d² damage (max 100, 16 m, line of sight), 3 × 3 × 3 m crater, no refund | 📝 `combat/grenades` |
 | D18 | God mode | Debug aid: no damage, endless ammo/blocks/grenades. Game menu or G; Studio playtests start with it on. Only in Studio or for developer accounts | 📝 `game/god-mode` |
 | D19 | Floating | ⛔ removed with deep water (`aos-water`) | — |
-| D20 | Climbing | Ledge grab (C) in the air, reach 1 m above the feet to 0.3 m above the head; jump climbs up in 0.5 s, crouch or C lets go. Tune if walls become pointless. (Climbing out of deep water went away with it.) | 📝 `add-ledge-grab` |
+| D20 | Climbing | Ledge grab (C) in the air, reach 1 m above the feet to 0.3 m above the head; holding W climbs up (0.5 s of holding, releasing W pauses), crouch or C lets go. Tune if walls become pointless. (Climbing out of deep water went away with it.) | 📝 `add-ledge-grab` |
+| D22 | Running and shooting | No shooting or aiming while running (sprint while moving); aiming, crouching or sneaking stop the run. Other tools still work, since Shift also places 0.5 m blocks | 📝 `refine-tools-and-add-grenades` (`combat/weapons`) |
 | D21 | Previews | Ghost block (translucent, red when refused) for building; 1 m outline + 0.5 m highlight for the spade | 📝 `tools/building`, `tools/spade` |
 
 ## Networking and hosting

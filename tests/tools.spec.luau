@@ -1,7 +1,11 @@
 --!strict
 -- `tools/*`, `combat/weapons` and `combat/grenades` timing scenarios.
 
+local Movement = require("../src/shared/Movement")
+local PlayerSim = require("../src/shared/PlayerSim")
+local Protocol = require("../src/shared/Protocol")
 local Tools = require("../src/shared/Tools")
+local World = require("../src/shared/World")
 local check = require("./lib/check")
 
 local function input(fields: { [string]: any }): Tools.Input
@@ -26,6 +30,33 @@ end
 local FIRE = input({ tool = Tools.GUN, primary = true })
 
 return function(test)
+	test("no shooting while running; aiming or standing still lets you shoot", function()
+		local w = World.new(64, 64, 32)
+		local function firesWith(move: { [string]: any }): boolean
+			local body = Movement.newBody(10, 10, 1.0 + Movement.SKIN)
+			body.grounded = true
+			local tools = Tools.newState(Tools.RIFLE, 0x7F7F7F)
+			local fired = false
+			for seq = 1, 60 do
+				local frame = Protocol.newFrame()
+				for k, v in move do
+					(frame.move :: any)[k] = v
+				end
+				frame.tools.tool = Tools.GUN
+				frame.tools.primary = true
+				frame.tools.secondary = move.aim == true
+				local _, action = PlayerSim.step(w, body, tools, frame, seq)
+				fired = fired or (action ~= nil and action.kind == "fire")
+			end
+			return fired
+		end
+		check.falsy(firesWith({ forward = true, sprint = true }), "running")
+		check.truthy(firesWith({ sprint = true }), "Shift held standing still")
+		check.truthy(firesWith({ forward = true }), "walking")
+		check.truthy(firesWith({ forward = true, sprint = true, aim = true }), "aiming beats sprinting")
+		check.truthy(firesWith({ forward = true, sprint = true, crouch = true }), "crouching beats sprinting")
+	end)
+
 	test("SMG fires 10 shots per second", function()
 		local s = Tools.newState(Tools.SMG, 0)
 		check.eq(#run(s, 0, 60, FIRE), 10)

@@ -11,10 +11,21 @@ local PlayerSim = {}
 
 PlayerSim.PARAMS = Movement.AOS
 
--- Tools can't be used while hanging from a ledge or climbing up (see `player/movement`).
+-- Whether a player is running: sprinting while moving, as movement counts it (crouching,
+-- sneaking and aiming all beat sprinting).
+function PlayerSim.running(body: Movement.Body, move: Movement.Input): boolean
+	return move.sprint
+		and not move.aim
+		and not move.sneak
+		and not body.crouched
+		and (move.forward or move.back or move.left or move.right)
+end
+
+-- Tools can't be used while hanging from a ledge or climbing up (see `player/movement`), and
+-- the gun can't fire or aim while running (see `combat/weapons`).
 local function toolInput(body: Movement.Body, frame: Protocol.Frame): Tools.Input
 	local t = frame.tools
-	if body.hang or body.climb then
+	if body.hang or body.climb or (t.tool == Tools.GUN and PlayerSim.running(body, frame.move)) then
 		return {
 			tool = t.tool,
 			primary = false,
