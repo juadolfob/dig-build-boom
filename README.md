@@ -37,7 +37,9 @@ bash scripts/build.sh
 3. Optional: turn on **Enable Studio Access to API Services** so settings save.
 4. Press **Play**. For two players, use **Test → Clients and Servers → 2 Players**.
 
-Live editing: run `rojo serve` and connect with the Rojo Studio plugin.
+Live editing: run `rojo serve` and connect with the Rojo Studio plugin. Live sync changes the open place, not `build/webspades.rbxl`: save the place (or run `scripts/build.sh` again) before opening it without Rojo.
+
+Frame rate: Roblox caps it at 60 by default. Players raise it in Roblox's own menu (Esc → Settings → Maximum Frame Rate: 120, 144 or 240 on Windows); games can't change it.
 
 Default keys (AoS):
 
@@ -60,6 +62,7 @@ Default keys (AoS):
 | Game menu | F1 or ☰ (god mode, third person, sensitivity, field of view, key bindings) |
 | Third person | F5 |
 | Debug overlay | F3 |
+| God mode / war mode | G / H (Studio and developer accounts; war mode makes every bullet explode) |
 
 ## Checks
 

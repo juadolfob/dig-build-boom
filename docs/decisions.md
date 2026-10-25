@@ -37,7 +37,7 @@ Status: ✅ specified · 📝 in an open change · 🗓️ planned change · ⛔
 | D15 | Spade | **Left: 1 m block in two 0.2 s hits. Right: one 0.5 m block per 0.2 s hit.** 100 damage to players (piqueserver). Column dig removed (too strong). Was: 2 hits per 0.5 m block, 3 m column dig, 80 damage | 📝 `refine-tools-and-add-grenades` |
 | D16 | Teams | Blue and Green; join the smaller team; no friendly fire; fallback spawns on the quarter lines, moved to the nearest dry ground | ✅ `game/teams` |
 | D17 | Grenades | AoS rules: 3 per life (key 4), 3 s fuse with cooking, 32 m/s throw, bounce × 0.36, 4096/d² damage (max 100, 16 m, line of sight), no refund. Crater: ⛔ exact 3 × 3 × 3 m cube → **rough, lumpy ball at 0.5 m** (solid core to ~1.1 m, random shell to 2.25 m, seeded per grenade; about as much as AoS on average), loose bits fall | 📝 `combat/grenades` |
-| D18 | God mode | Debug aid: no damage, endless ammo/blocks/grenades. Game menu or G; Studio playtests start with it on. Only in Studio or for developer accounts | 📝 `game/god-mode` |
+| D18 | God mode | Debug aid: no damage, endless ammo/blocks/grenades. Game menu or G; Studio playtests start with it on. Only in Studio or for developer accounts. War mode (H, same players, comes with god mode): every bullet that hits explodes like a grenade, for testing destruction | 📝 `game/god-mode` |
 | D19 | Floating | ⛔ removed with deep water (`aos-water`) | — |
 | D20 | Climbing | Ledge grab (C) in the air, reach 1 m above the feet to 0.3 m above the head; holding W climbs up (0.5 s of holding, releasing W pauses), crouch or C lets go. Tune if walls become pointless. (Climbing out of deep water went away with it.) | 📝 `add-ledge-grab` |
 | D22 | Running and shooting | No shooting or aiming while running (sprint while moving); aiming, crouching or sneaking stop the run. Other tools still work, since Shift also places 0.5 m blocks | 📝 `refine-tools-and-add-grenades` (`combat/weapons`) |
@@ -73,6 +73,7 @@ Status: ✅ specified · 📝 in an open change · 🗓️ planned change · ⛔
 | C8 | Models | Our own blocky models with AoS proportions; BetterSpades view-model placement and animations; no `.kv6` files | 📝 `client/viewmodel`, `client/player-models` |
 | C9 | Third person | Game menu option + F5, for seeing your own animations | 📝 `client/camera` |
 | C10 | Game menu | F1 or ☰ button; Escape stays Roblox's menu | 📝 `client/hud` |
+| C11 | Frame rate | Whatever Roblox's own setting allows (Default 60; 120, 144 or 240 on Windows); games can't change it. The own player is drawn between 60 Hz steps and per-frame build budgets shrink with the frame, so high frame rates look smooth and stay high | 📝 `support-high-frame-rates` |
 
 ## File formats
 

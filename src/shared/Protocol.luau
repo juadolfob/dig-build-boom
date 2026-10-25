@@ -22,6 +22,7 @@ Protocol.CL_WORLD_READY = 14
 Protocol.CL_GOD_MODE = 15
 Protocol.CL_SAVE_SETTINGS = 16
 Protocol.CL_REGION_REQUEST = 17
+Protocol.CL_WAR_MODE = 18
 
 -- Server → client.
 Protocol.SV_STATE = 1
@@ -46,6 +47,7 @@ Protocol.SV_SETTINGS = 36
 -- 37 was the join-time change log; regions now come from the server with edits included.
 Protocol.SV_REGION = 38
 Protocol.SV_COLLAPSE = 39
+Protocol.SV_WAR = 40
 
 -- Kill causes.
 Protocol.CAUSE_WEAPON = 0

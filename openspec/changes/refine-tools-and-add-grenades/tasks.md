@@ -15,6 +15,7 @@ Verification tags: **[lune]** automated Lune tests · **[check]** StyLua + luau-
 - [x] 2.4 God mode key (G) and Studio playtests starting in god mode (`godModeInStudio`) **[check]**
 - [x] 2.6 Craters at 0.5 m resolution: solid core, random lumpy shell to 2.25 m, seeded per grenade; loose bits fall **[lune]**
 - [x] 2.5 No shooting while running (sprint while moving, unless crouching, sneaking or aiming); the first-person gun lowers with the same rule **[lune]**
+- [x] 2.7 War mode (H): every bullet that hits explodes like a grenade, for players allowed god mode; comes with god mode; HUD "WAR" **[lune]**
 
 ## 3. Client
 
@@ -25,4 +26,4 @@ Verification tags: **[lune]** automated Lune tests · **[check]** StyLua + luau-
 ## 4. Docs and playtests
 
 - [x] 4.1 Update `docs/decisions.md` (D14, D15, new D17 grenades, D18 god mode) **[check]**
-- [ ] 4.2 Studio playtest: spade left/right timing, previews, stock display, grenade cook/throw/bounce/crater, god mode on and off **[studio]**
+- [ ] 4.2 Studio playtest: spade left/right timing, previews, stock display, grenade cook/throw/bounce/crater, god mode on and off, war mode (H) **[studio]**

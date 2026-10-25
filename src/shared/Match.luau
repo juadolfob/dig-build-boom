@@ -30,6 +30,8 @@ Match.STATE_EVERY = 2
 Match.FOG_OF_WAR = 136
 Match.MAX_GAP_FILL = 30
 Match.GOD_NOTICE_TICKS = 120
+-- War mode blasts go off this far (m) short of where the bullet hit, so they start in the air.
+Match.BLAST_BACKOFF = 0.25
 Match.MAX_QUEUE = 64
 -- Region requests: served at most this many per second per player, at most this many waiting.
 Match.REGIONS_PER_SECOND = 8
@@ -79,6 +81,8 @@ export type Player = {
 	godAllowed: boolean,
 	god: boolean,
 	godNotices: { [number]: number },
+	-- War mode: every bullet explodes like a grenade where it hits (comes with god mode).
+	war: boolean,
 	ready: boolean,
 	-- Region keys asked for and not yet sent, oldest first, and the tokens to send them.
 	regionRequests: { number },
@@ -205,6 +209,12 @@ local function godMessage(p: Player): buffer
 	end)
 end
 
+local function warMessage(p: Player): buffer
+	return Protocol.message(Protocol.SV_WAR, function(w)
+		Protocol.bool(w, p.war)
+	end)
+end
+
 function Match.notify(self: Match, pid: number, text: string)
 	self:send(
 		pid,
@@ -254,6 +264,7 @@ function Match.join(self: Match, pid: number, name: string, godAllowed: boolean)
 		godAllowed = godAllowed,
 		god = false,
 		godNotices = {},
+		war = false,
 		ready = false,
 		regionRequests = {},
 		regionTokens = Match.REGIONS_PER_SECOND,
@@ -460,6 +471,8 @@ function Match.receive(self: Match, pid: number, buf: buffer): boolean
 			self:pickColour(p)
 		elseif kind == Protocol.CL_GOD_MODE then
 			self:setGod(p, Protocol.rbool(r))
+		elseif kind == Protocol.CL_WAR_MODE then
+			self:setWar(p, Protocol.rbool(r))
 		elseif kind == Protocol.CL_SAVE_SETTINGS then
 			-- Handled by the Roblox server script (settings storage).
 		elseif kind == Protocol.CL_REGION_REQUEST then
@@ -539,6 +552,24 @@ function Match.setGod(self: Match, p: Player, on: boolean)
 		end
 	end
 	self:broadcast(godMessage(p))
+	-- War mode needs god mode: without it, a blast next to you would kill you.
+	if not on and p.war then
+		p.war = false
+		self:send(p.id, warMessage(p))
+	end
+end
+
+-- War mode, a testing aid for players allowed god mode: every bullet that hits something
+-- explodes there like a grenade. Turning it on turns god mode on too.
+function Match.setWar(self: Match, p: Player, on: boolean)
+	if not p.godAllowed then
+		return
+	end
+	if on and not p.god then
+		self:setGod(p, true)
+	end
+	p.war = on
+	self:send(p.id, warMessage(p))
 end
 
 -- Simulation -------------------------------------------------------------------------------
@@ -620,6 +651,8 @@ function Match.fire(self: Match, p: Player, seq: number, viewTick: number)
 	local spec = Tools.WEAPONS[p.tools.weapon]
 	local eye, view = self:eye(p), self:view(p)
 	local directions = {}
+	-- War mode: where each pellet that hit something blows up.
+	local blasts: { { number } } = {}
 	for pellet = 0, spec.pellets - 1 do
 		local dir = Tools.pelletDirection(view, spec, p.frame.move.aim, p.body.crouched, p.id, seq, pellet)
 		table.insert(directions, dir)
@@ -631,9 +664,13 @@ function Match.fire(self: Match, p: Player, seq: number, viewTick: number)
 			local zone = Ray.hitZone({ past.x, past.y, past.z }, height, past.yaw, eye, dir, hit.point :: { number })
 			local cause = if zone == Ray.HEAD then Protocol.CAUSE_HEADSHOT else Protocol.CAUSE_WEAPON
 			self:hurt(victim, spec.damage[zone], p, cause, p.tools.weapon, eye)
-		elseif hit and hit.block then
+		elseif hit and hit.block and not p.war then
 			local b = hit.block
 			self:damageBlock(b.x, b.y, b.z, spec.blockDamage)
+		end
+		if hit and p.war then
+			local d = math.max(0, hit.distance - Match.BLAST_BACKOFF)
+			table.insert(blasts, { eye[1] + dir[1] * d, eye[2] + dir[2] * d, eye[3] + dir[3] * d })
 		end
 	end
 	local shot = Protocol.message(Protocol.SV_SHOT, function(w)
@@ -649,6 +686,16 @@ function Match.fire(self: Match, p: Player, seq: number, viewTick: number)
 		end
 	end)
 	self:broadcast(shot, p.id)
+	for _, at in blasts do
+		self:blast(p, at)
+	end
+end
+
+-- A blast like a grenade's at `at` (m), set off by `p`: same damage and crater.
+function Match.blast(self: Match, p: Player, at: { number })
+	local g = Grenade.new(self.nextGrenadeId, p.id, p.team, at, { 0, 0, 0 }, 0)
+	self.nextGrenadeId = self.nextGrenadeId % 65535 + 1
+	self:explode(g)
 end
 
 -- Spade, primary: damage the aimed 1 m cube (two hits break it) or hit a player.

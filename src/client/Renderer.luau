@@ -41,8 +41,11 @@ Renderer.__index = Renderer
 -- Chunks are kept within this horizontal distance of the camera (m): where the fog ends
 -- (`Effects.FOG_END`), since nothing further away is visible.
 Renderer.VIEW_DISTANCE = 110
--- Time spent building meshes per frame (s).
+-- Time spent building meshes per frame (s): this share of the frame, at least MIN_BUDGET and
+-- at most BUDGET, so higher frame rates keep their frames short (one build still runs whole).
 Renderer.BUDGET = 0.004
+Renderer.MIN_BUDGET = 0.001
+Renderer.BUDGET_SHARE = 0.25
 -- Chunks being built at once (bakes, mesh copies and parts are made asynchronously). Each
 -- holds one dynamic mesh while building, so fewer are built at once as editable meshes fill
 -- the capacity (see `allowedInFlight`).
@@ -151,6 +154,8 @@ export type Renderer = typeof(setmetatable(
 		planFx: number,
 		planFy: number,
 		plannedAt: number,
+		-- When `update` last ran (os.clock()), to size the build budget to the frame.
+		lastUpdate: number,
 		-- Editable-mesh triangles that fit the budget (learned), and when it last changed.
 		capacity: number,
 		capacityChangedAt: number,
@@ -197,6 +202,7 @@ function Renderer.new(
 		planFx = 1,
 		planFy = 0,
 		plannedAt = 0,
+		lastUpdate = 0,
 		capacity = Renderer.START_CAPACITY,
 		capacityChangedAt = os.clock(),
 		unwanted = 0,
@@ -936,10 +942,13 @@ function Renderer.update(self: Renderer, camX: number, camY: number, fx: number,
 	end
 	coolChunks(self, now)
 
+	local frame = if self.lastUpdate > 0 then now - self.lastUpdate else 1 / 60
+	self.lastUpdate = now
+	local budget = math.clamp(frame * Renderer.BUDGET_SHARE, Renderer.MIN_BUDGET, Renderer.BUDGET)
 	local started = os.clock()
 	local deferred = {}
 	local allowed = self:allowedInFlight()
-	while #self.queue > 0 and self.inFlight < allowed and os.clock() - started < Renderer.BUDGET do
+	while #self.queue > 0 and self.inFlight < allowed and os.clock() - started < budget do
 		local c = table.remove(self.queue, 1) :: ChunkState
 		if c.retryAt > started then
 			-- Failed recently; keep it queued for later.

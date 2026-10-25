@@ -75,6 +75,8 @@ export type Session = typeof(setmetatable(
 		backlog: { buffer },
 		myId: number?,
 		godAllowed: boolean,
+		-- War mode (every own bullet explodes), as last confirmed by the server.
+		war: boolean,
 		fogColour: number,
 		mapName: string,
 		-- Own player.
@@ -89,6 +91,11 @@ export type Session = typeof(setmetatable(
 		smoothX: number,
 		smoothY: number,
 		smoothZ: number,
+		-- Own position before the newest 60 Hz step, so that frames between steps are drawn in
+		-- between (see `drawPosition`).
+		prevX: number,
+		prevY: number,
+		prevZ: number,
 		-- Size of the latest prediction correction (m), for tests and the debug overlay.
 		lastCorrection: number,
 		deadAt: number,
@@ -142,6 +149,7 @@ function Session.new(send: Send, decompress: (data: buffer) -> buffer): Session
 		backlog = {},
 		myId = nil,
 		godAllowed = false,
+		war = false,
 		fogColour = 0x80E8FF,
 		mapName = "",
 		team = 0,
@@ -155,6 +163,9 @@ function Session.new(send: Send, decompress: (data: buffer) -> buffer): Session
 		smoothX = 0,
 		smoothY = 0,
 		smoothZ = 0,
+		prevX = 0,
+		prevY = 0,
+		prevZ = 0,
 		lastCorrection = 0,
 		deadAt = 0,
 		nextWeapon = Tools.RIFLE,
@@ -301,6 +312,7 @@ function Session.receive(self: Session, buf: buffer)
 			self.tools.god = god
 			self.pending = {}
 			self.smoothX, self.smoothY, self.smoothZ = 0, 0, 0
+			self.prevX, self.prevY, self.prevZ = self.body.x, self.body.y, self.body.z
 		end
 	elseif kind == Protocol.SV_BLOCKS then
 		local tick, changes = Protocol.decodeBlocks(r)
@@ -439,6 +451,8 @@ function Session.receive(self: Session, buf: buffer)
 		if id == self.myId then
 			self.tools.god = on
 		end
+	elseif kind == Protocol.SV_WAR then
+		self.war = Protocol.rbool(r)
 	elseif kind == Protocol.SV_MESSAGE then
 		Protocol.ru8(r)
 		table.insert(self.messages, { text = Protocol.rstr(r), at = self.now })
@@ -634,6 +648,10 @@ function Session.reconcile(self: Session, state: Protocol.OwnState)
 	self.smoothX += before.x - body.x
 	self.smoothY += before.y - body.y
 	self.smoothZ += before.z - body.z
+	-- The step drawn from moves by the same correction, so what is drawn doesn't jump.
+	self.prevX += body.x - before.x
+	self.prevY += body.y - before.y
+	self.prevZ += body.z - before.z
 	self.body = body
 	self.tools = tools
 end
@@ -643,6 +661,7 @@ end
 -- Apply one 60 Hz input frame to the predicted player. Returns the movement events and tool
 -- action for local feedback (sounds, tracers, recoil).
 function Session.fixedTick(self: Session, frame: Protocol.Frame): (Movement.Events?, Tools.Action?)
+	self.prevX, self.prevY, self.prevZ = self.body.x, self.body.y, self.body.z
 	-- Without the ground around the player, prediction would differ from the server: wait. The
 	-- server doesn't move a player whose inputs don't arrive.
 	if self.life ~= "alive" or self.world == nil or not self:nearbyLoaded() then
@@ -719,6 +738,12 @@ end
 
 function Session.setGod(self: Session, on: boolean)
 	self.send.event(Protocol.message(Protocol.CL_GOD_MODE, function(w)
+		Protocol.bool(w, on)
+	end))
+end
+
+function Session.setWar(self: Session, on: boolean)
+	self.send.event(Protocol.message(Protocol.CL_WAR_MODE, function(w)
 		Protocol.bool(w, on)
 	end))
 end
@@ -820,8 +845,14 @@ function Session.interpolate(self: Session)
 end
 
 -- Where to draw the own player (predicted position plus the fading correction).
-function Session.drawPosition(self: Session): (number, number, number)
-	return self.body.x + self.smoothX, self.body.y + self.smoothY, self.body.z + self.smoothZ
+-- Where to draw the own player: `alpha` of the way from the position before the newest 60 Hz
+-- step to the one after it (the fraction of a step since then; 1 draws the newest), plus the
+-- correction being blended away. Drawing between steps keeps motion smooth above 60 fps.
+function Session.drawPosition(self: Session, alpha: number?): (number, number, number)
+	local a, b = alpha or 1, self.body
+	return self.prevX + (b.x - self.prevX) * a + self.smoothX,
+		self.prevY + (b.y - self.prevY) * a + self.smoothY,
+		self.prevZ + (b.z - self.prevZ) * a + self.smoothZ
 end
 
 -- Take accumulated recoil (radians) to apply to the view.

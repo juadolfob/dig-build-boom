@@ -27,12 +27,13 @@ AoS grenades are missing. Testing all of this needs a god mode.
   - damage 4096 / d², up to 100, through open space only;
   - destroys a 3 × 3 × 3 m crater.
 - **God mode** for debugging, only in Studio and for developer accounts: no damage, and endless ammo, blocks and grenades. It is switched on from the game menu, a new menu that this change adds.
+- **War mode** (H) for testing destruction, for the same players: every bullet that hits something explodes there like a grenade. It comes with god mode.
 
 ## Capabilities
 
 ### New Capabilities
 - `combat/grenades`: carrying, cooking and throwing, flight, explosion damage, crater, what everyone sees.
-- `game/god-mode`: who may use it, how to switch it, what it does, what others see.
+- `game/god-mode`: who may use it, how to switch it, what it does, what others see; war mode.
 
 ### Modified Capabilities
 - `tools/spade`: 1 m hits on left click, 0.5 m carving on right click, column dig removed, 100 player damage, target preview.

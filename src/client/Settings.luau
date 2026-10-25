@@ -38,6 +38,7 @@ Settings.ACTIONS = {
 	{ name = "thirdPerson", label = "Third person", key = "F5" },
 	{ name = "debug", label = "Debug overlay", key = "F3" },
 	{ name = "god", label = "God mode", key = "G" },
+	{ name = "war", label = "War mode (explosive bullets)", key = "H" },
 } :: { Action }
 
 export type Data = {

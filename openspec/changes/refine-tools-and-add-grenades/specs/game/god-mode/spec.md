@@ -1,6 +1,6 @@
 ## Purpose
 
-Defines god mode, a debugging aid: who may use it, how it is switched on and off, what it changes, and how other players can tell.
+Defines god mode and war mode, debugging aids: who may use them, how they are switched on and off, what they change, and how other players can tell.
 
 ## ADDED Requirements
 
@@ -51,3 +51,25 @@ Players in god mode SHALL be marked with a "GOD" tag above their head for everyo
 #### Scenario: Shooting a god
 - **WHEN** a player shoots an enemy in god mode five times in one second
 - **THEN** they see the message "Name is in god mode" once
+
+### Requirement: Switching war mode
+Players allowed god mode SHALL be able to turn war mode, a testing aid, on and off with the war mode key (H by default, rebindable) at any time while in a match. The server SHALL ignore requests from other players and confirm each change, and the HUD SHALL show "WAR" while it is on.
+
+#### Scenario: Toggle key
+- **WHEN** an allowed player presses H
+- **THEN** within one second the HUD shows "WAR", and pressing H again turns it off
+
+#### Scenario: Regular player asks for war mode
+- **WHEN** a player not allowed god mode sends a war mode request
+- **THEN** the server ignores it and their bullets stay ordinary
+
+### Requirement: War mode effects
+While war mode is on, every bullet (each shotgun pellet) that hits a block or a player SHALL also explode just short of where it hit, with a grenade's damage and crater. War mode SHALL come with god mode: turning it on SHALL turn god mode on, and turning god mode off SHALL turn war mode off.
+
+#### Scenario: Explosive shot
+- **WHEN** a player in war mode shoots the ground 8 m away
+- **THEN** a grenade-sized crater opens there and every player sees the explosion
+
+#### Scenario: God mode off
+- **WHEN** a player in war mode turns god mode off
+- **THEN** war mode turns off too

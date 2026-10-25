@@ -236,6 +236,71 @@ return function(test)
 		check.eq(server(h, 1).tools.blocks, 512)
 	end)
 
+	test("war mode: bullets blow up like grenades, comes with god mode; not for regular players", function()
+		local h = Harness.new(3)
+		local a = h:join(1, "Dev", true)
+		local b = h:join(2, "Player", false)
+		h:run(0.2)
+		h:load(a)
+		h:load(b)
+		h:run(2.5)
+		a.session:setWar(true)
+		b.session:setWar(true)
+		h:run(0.2)
+		local dev = server(h, 1)
+		check.truthy(dev.war)
+		check.truthy(dev.god, "war mode turns god mode on")
+		check.truthy(a.session.war, "confirmed to the player")
+		check.falsy(server(h, 2).war, "not allowed")
+		-- One rifle shot at the ground 8 m ahead: a grenade-sized crater that everyone sees.
+		local tx, ty = dev.body.x + 8, dev.body.y
+		Harness.aim(a, { tx, ty, Harness.GROUND })
+		a.frame.tools.tool = Tools.GUN
+		h:run(0.6)
+		local seen = #b.session.explosions
+		a.frame.tools.primary = true
+		h:run(0.05)
+		a.frame.tools.primary = false
+		h:run(0.5)
+		check.truthy(#b.session.explosions > seen, "others see the blast")
+		local removed = 0
+		for x = math.floor(tx * 2) - 6, math.floor(tx * 2) + 6 do
+			for y = math.floor(ty * 2) - 6, math.floor(ty * 2) + 6 do
+				for z = 2, 3 do
+					if h.world:get(x, y, z) == Block.AIR then
+						removed += 1
+					end
+				end
+			end
+		end
+		check.truthy(removed >= 20, `{removed} blocks blown away`)
+		check.eq(dev.health, 100, "the shooter is unhurt")
+		-- Turning god mode off ends war mode too.
+		a.session:setGod(false)
+		h:run(0.2)
+		check.falsy(dev.war)
+		check.falsy(a.session.war)
+	end)
+
+	test("own player drawn between 60 Hz steps, so motion is smooth above 60 fps", function()
+		local h = Harness.new(3)
+		local a = h:join(1, "A")
+		h:run(0.2)
+		h:load(a)
+		h:run(2.5)
+		a.frame.move.forward = true
+		h:run(0.5)
+		local s = a.session
+		local x0, y0 = s:drawPosition(0)
+		local x1, y1 = s:drawPosition(1)
+		local xh, yh = s:drawPosition(0.5)
+		check.truthy(math.abs(x1 - x0) + math.abs(y1 - y0) > 0.05, "moved during the last step")
+		check.near(x0, s.prevX + s.smoothX, 1e-9, "a step ago")
+		check.near(x1, s.body.x + s.smoothX, 1e-9, "the newest step")
+		check.near(xh, (x0 + x1) / 2, 1e-9, "halfway")
+		check.near(yh, (y0 + y1) / 2, 1e-9, "halfway")
+	end)
+
 	test("fog of war: distant enemies aren't sent, teammates are", function()
 		local h = Harness.new(2)
 		local a = h:join(1, "A")

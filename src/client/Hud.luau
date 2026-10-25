@@ -17,6 +17,7 @@ local Hud = {}
 Hud.__index = Hud
 
 local YELLOW = Color3.fromRGB(255, 230, 0)
+local ORANGE = Color3.fromRGB(255, 120, 40)
 local WHITE = Color3.new(1, 1, 1)
 local FONT = Enum.Font.Arcade
 
@@ -86,6 +87,7 @@ export type Hud = typeof(setmetatable(
 		paletteCells: { { Frame } },
 		center: TextLabel,
 		god: TextLabel,
+		war: TextLabel,
 		debug: TextLabel,
 		loading: Frame,
 		loadingText: TextLabel,
@@ -254,6 +256,12 @@ function Hud.new(settings: Settings.Data, actions: Actions): Hud
 	god.Size = UDim2.fromOffset(120, 30)
 	god.Visible = false
 
+	local war = label(gui, "WAR", 28, ORANGE)
+	war.AnchorPoint = Vector2.new(0.5, 1)
+	war.Position = UDim2.new(0.5, 0, 1, -100)
+	war.Size = UDim2.fromOffset(120, 30)
+	war.Visible = false
+
 	local debug = label(gui, "", 16, WHITE)
 	debug.AnchorPoint = Vector2.new(1, 0)
 	debug.Position = UDim2.new(1, -16, 0, 16)
@@ -342,6 +350,7 @@ function Hud.new(settings: Settings.Data, actions: Actions): Hud
 		paletteCells = cells,
 		center = center,
 		god = god,
+		war = war,
 		debug = debug,
 		loading = loading,
 		loadingText = loadingText,
@@ -419,6 +428,10 @@ function Hud.buildMenu(self: Hud)
 		dbg.Text = `Debug overlay (F3): {if s.debug then "on" else "off"}`
 		self.actions.settingsChanged()
 	end)
+	-- Roblox doesn't let games change the frame rate cap; players set it in Roblox's own menu.
+	local fps = row("Frame rate: Esc → Settings → Maximum Frame Rate (up to 240 fps, Windows)", nil)
+	fps.AutoButtonColor = false
+	fps.BackgroundTransparency = 1
 	local heading = row("Keys — click one, then press the new key", nil)
 	heading.AutoButtonColor = false
 	heading.BackgroundTransparency = 1
@@ -483,6 +496,7 @@ export type View = {
 	grenades: number,
 	colour: number,
 	god: boolean,
+	war: boolean,
 	respawnIn: number,
 	damageFlash: number,
 	killFeed: { { text: string, colour: Color3 } },
@@ -499,6 +513,7 @@ function Hud.update(self: Hud, v: View)
 	self.health.Visible = v.alive
 	self.health.Text = tostring(v.health)
 	self.god.Visible = v.god and v.alive
+	self.war.Visible = v.war and v.alive
 
 	local tool = v.tool
 	self.ammo.Visible = v.alive

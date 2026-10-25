@@ -20,8 +20,11 @@ FarTerrain.__index = FarTerrain
 
 -- Columns are kept within this horizontal distance of the camera (m), like the renderer's.
 FarTerrain.VIEW_DISTANCE = 110
--- Time spent turning columns into boxes per frame (s).
+-- Time spent turning columns into boxes per frame (s): this share of the frame, at least
+-- MIN_BUDGET and at most BUDGET, so higher frame rates keep their frames short.
 FarTerrain.BUDGET = 0.002
+FarTerrain.MIN_BUDGET = 0.0005
+FarTerrain.BUDGET_SHARE = 0.12
 
 local CHUNK = 16
 local REGION = 64
@@ -48,6 +51,8 @@ export type FarTerrain = typeof(setmetatable(
 		queue: { Column },
 		lastCentre: { number },
 		partCount: number,
+		-- When `update` last ran (os.clock()), to size the budget to the frame.
+		lastUpdate: number,
 	},
 	FarTerrain
 ))
@@ -110,6 +115,7 @@ function FarTerrain.new(world: World.World, hasRegion: (rx: number, ry: number) 
 		queue = {},
 		lastCentre = { math.huge, math.huge },
 		partCount = 0,
+		lastUpdate = 0,
 	}, FarTerrain) :: any
 	task.spawn(function()
 		-- One shaded cube for every box: a 12-triangle fixed-size mesh (the dynamic one it is
@@ -272,7 +278,10 @@ function FarTerrain.update(self: FarTerrain, camX: number, camY: number, detaile
 		return
 	end
 	local started = os.clock()
-	while #self.queue > 0 and os.clock() - started < FarTerrain.BUDGET do
+	local frame = if self.lastUpdate > 0 then started - self.lastUpdate else 1 / 60
+	self.lastUpdate = started
+	local budget = math.clamp(frame * FarTerrain.BUDGET_SHARE, FarTerrain.MIN_BUDGET, FarTerrain.BUDGET)
+	while #self.queue > 0 and os.clock() - started < budget do
 		local col = table.remove(self.queue, 1) :: Column
 		col.queued = false
 		if self.columns[columnKey(col.cx, col.cy)] == col and col.dirty then

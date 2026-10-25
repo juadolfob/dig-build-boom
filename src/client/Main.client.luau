@@ -207,6 +207,9 @@ local function handleKeys()
 	if controls:take("god") and session.godAllowed then
 		session:setGod(not session.tools.god)
 	end
+	if controls:take("war") and session.godAllowed then
+		session:setWar(not session.war)
+	end
 	local toolKeys: { [string]: number } =
 		{ spade = Tools.SPADE, blocks = Tools.BLOCK, gun = Tools.GUN, grenades = Tools.GRENADE }
 	for action, tool in toolKeys do
@@ -312,7 +315,8 @@ local function frame(dt: number)
 	hud:setLoading(if alive and not session:nearbyLoaded() then "Loading the area…" else nil)
 
 	-- Camera.
-	local dx, dy, dz = session:drawPosition()
+	-- Between the last two 60 Hz steps, so motion stays smooth at any frame rate.
+	local dx, dy, dz = session:drawPosition(accumulator / TICK)
 	local tool = session.tools.tool
 	local aiming = alive and tool == Tools.GUN and controls.held.secondary == true and not controls.held.sprint
 	local view: CameraRig.View? = nil
@@ -571,6 +575,7 @@ local function frame(dt: number)
 		grenades = session.tools.grenades,
 		colour = session.tools.colour,
 		god = session.tools.god,
+		war = session.war,
 		respawnIn = session:respawnIn(),
 		damageFlash = session.damageFlash,
 		killFeed = feed,
