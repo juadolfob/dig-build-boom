@@ -4,6 +4,7 @@
 -- players, first-person tool, effects and HUD.
 
 local Players = game:GetService("Players")
+local ReplicatedFirst = game:GetService("ReplicatedFirst")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local StarterGui = game:GetService("StarterGui")
@@ -29,6 +30,7 @@ local FarTerrain = require(script.Parent:WaitForChild("FarTerrain"))
 local Hud = require(script.Parent:WaitForChild("Hud"))
 local Renderer = require(script.Parent:WaitForChild("Renderer"))
 local Settings = require(script.Parent:WaitForChild("Settings"))
+local TouchControls = require(script.Parent:WaitForChild("TouchControls"))
 local ViewModel = require(script.Parent:WaitForChild("ViewModel"))
 
 local TICK = 1 / 60
@@ -110,10 +112,32 @@ hud = Hud.new(settings, {
 		end
 	end,
 	menuClosed = function() end,
+	openTeams = function()
+		showTeamMenu = true
+	end,
+	openWeapons = function()
+		showWeaponMenu = true
+	end,
 })
 hud:connectGod(function()
 	return session.tools.god
 end)
+local touchControls = TouchControls.new(controls, {
+	pickColour = function(row, col)
+		session:setColour(hud:selectPalette(row, col))
+	end,
+	changed = function(active)
+		hud:setTouch(active)
+	end,
+})
+
+-- The phone test build adds a panel with the figures we need from a device (`src/testbuild`);
+-- the normal build doesn't contain it.
+local testBuild = ReplicatedFirst:FindFirstChild("TestBuild")
+local statsPanel = nil
+if testBuild then
+	statsPanel = (require :: any)(testBuild:WaitForChild("StatsPanel")).new(touchControls, script.Parent)
+end
 
 -- Map -------------------------------------------------------------------------------------
 
@@ -153,15 +177,24 @@ local function myTeamColour(): number
 	return Match.TEAM_COLOURS[session.team] or 0x808080
 end
 
+-- Players per team, without those who are still choosing.
 local function teamCounts(): { number }
 	local counts = { 0, 0 }
 	for id, r in session.remotes do
-		if id ~= session.myId then
+		if id ~= session.myId and r.chosen then
 			counts[r.team + 1] += 1
 		end
 	end
-	counts[session.team + 1] += 1
+	if session.chosen then
+		counts[session.team + 1] += 1
+	end
 	return counts
+end
+
+-- The team screen: on joining until a team is chosen, and whenever the player opens it. The
+-- other screens go over it.
+local function teamScreen(): boolean
+	return (showTeamMenu or not session.chosen) and not showWeaponMenu and not hud:menuOpen()
 end
 
 -- Player boxes for the placement preview.
@@ -237,6 +270,9 @@ local function handleKeys()
 	if controls:take("pickColour") and session.life == "alive" then
 		session:pickColour()
 	end
+	if controls:take("palette") then
+		touchControls:togglePalette()
+	end
 end
 
 local function applySettingsFromServer()
@@ -247,6 +283,7 @@ local function applySettingsFromServer()
 	settingsLoaded = true
 	local loaded = Settings.decode(s.json)
 	settings.sensitivity, settings.fov = loaded.sensitivity, loaded.fov
+	settings.touchSensitivity = loaded.touchSensitivity
 	settings.thirdPerson, settings.debug = loaded.thirdPerson, loaded.debug
 	settings.bindings = loaded.bindings
 	hud:buildMenu()
@@ -257,7 +294,8 @@ end
 
 local function frame(dt: number)
 	applySettingsFromServer()
-	controls.uiOpen = hud:menuOpen() or showTeamMenu or showWeaponMenu or controls.capture ~= nil
+	controls.uiOpen = hud:menuOpen() or teamScreen() or showWeaponMenu or controls.capture ~= nil
+	touchControls:poll()
 	controls:update()
 	handleKeys()
 
@@ -464,7 +502,7 @@ local function frame(dt: number)
 		local v = view :: CameraRig.View
 		local vx, vy, vz = Ray.viewDirection(controls.yaw, controls.pitch)
 		if tool == Tools.BLOCK then
-			local fine = controls.held.fine == true or controls.held.sprint == true
+			local fine = controls:fine()
 			local cells, refused =
 				Effects.placementPreview(world, v.eye, { vx, vy, vz }, fine, session.tools.blocks, livingBoxes())
 			effects:ghostBlock(cells, session.tools.colour, refused)
@@ -565,6 +603,7 @@ local function frame(dt: number)
 	hud:update({
 		alive = alive,
 		waiting = session.life == "waiting",
+		choosing = not session.chosen,
 		health = session.health,
 		tool = tool,
 		weapon = session.tools.weapon,
@@ -581,11 +620,27 @@ local function frame(dt: number)
 		killFeed = feed,
 		messages = messages,
 		crosshair = crosshair,
-		showTeamMenu = showTeamMenu,
+		showTeamMenu = teamScreen(),
 		teamCounts = teamCounts(),
 		showWeaponMenu = showWeaponMenu,
 		debugText = debugText,
 	})
+	touchControls:update({
+		alive = alive,
+		tool = selectedTool,
+		weapon = session.nextWeapon,
+		colour = session.tools.colour,
+		hidden = controls.uiOpen or session.life == "waiting",
+	})
+	if statsPanel then
+		statsPanel:update(dt, {
+			renderer = renderer,
+			farTerrain = farTerrain,
+			world = world,
+			regionsLoading = session.inflightCount,
+			touch = controls.touch ~= nil,
+		})
+	end
 
 	if saveAt > 0 and os.clock() >= saveAt then
 		saveAt = 0
@@ -594,4 +649,4 @@ local function frame(dt: number)
 end
 
 RunService:BindToRenderStep("WebSpades", Enum.RenderPriority.Camera.Value + 1, frame)
-print(`WebSpades: joined, map {header.name}`)
+print(`Dig Build Boom: joined, map {header.name}`)

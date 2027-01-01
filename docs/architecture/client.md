@@ -8,7 +8,7 @@ The world itself is drawn by the renderer ([rendering.md](rendering.md)). This p
 
 `src/client/Main.client` does all its work in one function bound with `BindToRenderStep`, right after Roblox's camera step (see [README.md](README.md) for the order). Input is sampled into 60 Hz frames for the predicted session; everything else runs once per rendered frame and scales with the frame's `dt`.
 
-**Before the frame loop starts,** the client waits for the published map header, creates an empty world, and tells the server it's ready (`Session.setMap`). Regions then stream in around the player, or around the team's spawn while waiting to spawn. Meanwhile the camera circles the spawn area and the HUD says "Loading the area…".
+**Before the frame loop starts,** the client waits for the published map header, creates an empty world, and tells the server it's ready (`Session.setMap`). Regions then stream in around the player, or around the team's spawn while waiting to spawn. Meanwhile the camera circles the spawn area and the team screen waits for a choice; the player spawns after it.
 
 ## Controls and settings
 

@@ -12,6 +12,7 @@ How to build, run, test and change the game, and how the numbers in these docs w
 | Way | When | Note |
 |---|---|---|
 | `bash scripts/build.sh`, then open `build/webspades.rbxl` | a fresh place | Builds the place from the files |
+| `rojo build test.project.json --output build/webspades-test.rbxl` | measuring a phone | The same game plus a stats panel that is always on (`src/testbuild`). Never publish it over the public game |
 | `rojo serve` plus the Rojo plugin's **Connect** | day-to-day | Syncs every file change into the open place at once |
 
 - **The place file goes stale.** Live sync changes the open place, not `build/webspades.rbxl`. Opening that file later without Rojo shows whatever was last built or saved: on 2026-10-25 a day of changes seemed to vanish that way. Save the place after syncing, or rebuild, or reconnect Rojo.
@@ -26,7 +27,7 @@ How to build, run, test and change the game, and how the numbers in these docs w
 
 | Command | What it checks |
 |---|---|
-| `bash scripts/test.sh [filter]` | Lune tests of the shared Luau (153 cases) |
+| `bash scripts/test.sh [filter]` | Lune tests of the shared Luau (170 cases) |
 | `bash scripts/check.sh` | StyLua formatting and luau-lsp types against the Roblox API definitions |
 | `cargo test -p webspades-tools` | The Rust map tools (import, packages, test map, 2 km map) |
 

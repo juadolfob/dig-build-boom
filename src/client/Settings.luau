@@ -43,6 +43,7 @@ Settings.ACTIONS = {
 
 export type Data = {
 	sensitivity: number,
+	touchSensitivity: number,
 	fov: number,
 	thirdPerson: boolean,
 	debug: boolean,
@@ -54,7 +55,14 @@ function Settings.defaults(): Data
 	for _, a in Settings.ACTIONS do
 		bindings[a.name] = a.key
 	end
-	return { sensitivity = 1, fov = 70, thirdPerson = false, debug = false, bindings = bindings }
+	return {
+		sensitivity = 1,
+		touchSensitivity = 1,
+		fov = 70,
+		thirdPerson = false,
+		debug = false,
+		bindings = bindings,
+	}
 end
 
 -- Settings from saved JSON, falling back to defaults for anything missing or invalid.
@@ -71,6 +79,9 @@ function Settings.decode(json: string): Data
 	end
 	if type(saved.sensitivity) == "number" then
 		data.sensitivity = math.clamp(saved.sensitivity, 0.1, 10)
+	end
+	if type(saved.touchSensitivity) == "number" then
+		data.touchSensitivity = math.clamp(saved.touchSensitivity, 0.1, 10)
 	end
 	if type(saved.fov) == "number" then
 		data.fov = math.clamp(saved.fov, 70, 100)

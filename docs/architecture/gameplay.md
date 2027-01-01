@@ -129,8 +129,9 @@ A group that can't reach the floor is removed (no stock refund) and announced (`
 - **Death:** stops all actions and announces the killer and cause (weapon, headshot, spade, grenade, fall, team change) in the kill feed.
 - **Respawn:** after 5 s with the chosen weapon (decision D12), with a full magazine, reserve, 64 blocks and 3 grenades.
 - **Spawn protection:** 2 s, ending early when you shoot or swing.
-- **Teams:** Blue and Green; you join the smaller one (decision D16). No friendly fire. Switching teams counts as a death.
-- **Spawn points:** inside the map's team spawn areas, or, on maps without them, the highest dry spot on the quarter lines.
+- **Teams:** Blue and Green; you choose on joining and spawn once you have (decision D16). No friendly fire. Switching teams later counts as a death.
+- **Spawn areas:** each team's, from the map package, else `GameConfig.spawnAreas` (Mesa), else an area in the middle of the team's half.
+- **Spawn spots:** the best of 64 random spots in the area (`Match.spawnPoint`): never in the sea, and if possible not in a wall, on a roof, within 40 m of an enemy or on top of someone. Reasons and weights: `choose-team-and-spawn-spots`.
 
 ## God mode and war mode
 

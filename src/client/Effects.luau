@@ -21,7 +21,7 @@ Effects.__index = Effects
 
 -- Linear fog from 0 to 110 m stays within 0.1 of BetterSpades' EXP2 fog (see design).
 Effects.FOG_END = 110
-Effects.SKY_DISTANCE = 300
+Effects.SKY_DISTANCE = 200
 Effects.TRACER_SECONDS = 0.12
 Effects.TRACER_COLOUR = Color3.fromRGB(255, 230, 120)
 

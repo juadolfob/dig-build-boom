@@ -292,14 +292,20 @@ function MapPackage.loadOverview(
 	return MapPackage.decodeOverview(decode(table.concat(parts)))
 end
 
--- Spawn areas of a team as {min, max} pairs in meters.
+-- Spawn areas of a team as {min, max} pairs in meters, at least one. A map without them gets an
+-- area around the middle of its west (team 0) or east (team 1) half, at most 64 m × 128 m.
 function MapPackage.spawnAreas(header: Header, team: number): { { { number } } }
 	for _, spawn in header.spawns do
 		if spawn.team == team then
-			return spawn.areas
+			if #spawn.areas > 0 then
+				return spawn.areas
+			end
 		end
 	end
-	return {}
+	local width, depth = header.size[1] * 0.5, header.size[2] * 0.5
+	local x, y = width * (if team == 0 then 0.25 else 0.75), depth * 0.5
+	local hx, hy = math.min(width / 16, 32), math.min(depth / 8, 64)
+	return { { { x - hx, y - hy, 0 }, { x + hx, y + hy, 0 } } }
 end
 
 return MapPackage

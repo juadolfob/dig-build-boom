@@ -1,14 +1,17 @@
 --!strict
 -- The HUD and screens (see `client/hud`), laid out like BetterSpades: health bottom centre,
 -- ammo / blocks / grenades in yellow bottom right, kill feed top left, palette when holding
--- blocks, respawn / team / weapon screens, loading screen and the game menu (F1 or ☰).
+-- blocks, respawn / team / weapon screens, loading screen and the game menu (F1 or ☰). On touch
+-- screens it uses a smaller layout around the buttons of `TouchControls` (`Hud.setTouch`).
 
+local GuiService = game:GetService("GuiService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Protocol = require(Shared:WaitForChild("Protocol"))
 local Tools = require(Shared:WaitForChild("Tools"))
+local TouchPad = require(Shared:WaitForChild("TouchPad"))
 local Common = ReplicatedStorage:WaitForChild("Common")
 local Units = require(Common:WaitForChild("Units"))
 local Settings = require(script.Parent:WaitForChild("Settings"))
@@ -71,6 +74,9 @@ export type Actions = {
 	settingsChanged: () -> (),
 	rebind: (action: string) -> (),
 	menuClosed: () -> (),
+	-- Open the choice screens from the menu (touch has no keys for them).
+	openTeams: () -> (),
+	openWeapons: () -> (),
 }
 
 export type Hud = typeof(setmetatable(
@@ -102,6 +108,16 @@ export type Hud = typeof(setmetatable(
 		settings: Settings.Data,
 		paletteRow: number,
 		paletteCol: number,
+		weaponTitle: TextLabel,
+		menuClose: TextButton,
+		-- Laid out for touch, and what that adds: a layer over the whole screen for the crosshair,
+		-- and scales that fit the choice screens on it.
+		touch: boolean,
+		fullGui: ScreenGui,
+		teamScale: UIScale,
+		weaponScale: UIScale,
+		-- Text size of the kill feed and messages.
+		lineSize: number,
 	},
 	Hud
 ))
@@ -283,7 +299,7 @@ function Hud.new(settings: Settings.Data, actions: Actions): Hud
 
 	-- Team choice.
 	local teamMenu = panel(gui, UDim2.fromOffset(420, 180))
-	local teamTitle = label(teamMenu, "Choose team", 28, WHITE)
+	local teamTitle = label(teamMenu, "Choose your team", 28, WHITE)
 	teamTitle.Size = UDim2.new(1, 0, 0, 50)
 	local teamButtons = {}
 	for team = 0, 1 do
@@ -317,7 +333,7 @@ function Hud.new(settings: Settings.Data, actions: Actions): Hud
 	menuButton.Size = UDim2.fromOffset(64, 32)
 	menuButton.TextSize = 16
 	local menu = panel(gui, UDim2.fromOffset(560, 600))
-	local menuTitle = label(menu, "WebSpades", 32, WHITE)
+	local menuTitle = label(menu, "Dig Build Boom", 32, WHITE)
 	menuTitle.Size = UDim2.new(1, 0, 0, 50)
 	local list = Instance.new("ScrollingFrame")
 	list.Position = UDim2.fromOffset(20, 60)
@@ -332,10 +348,28 @@ function Hud.new(settings: Settings.Data, actions: Actions): Hud
 	listLayout.Padding = UDim.new(0, 6)
 	listLayout.SortOrder = Enum.SortOrder.LayoutOrder
 	listLayout.Parent = list
+	local menuClose = button(menu, "CLOSE")
+	menuClose.AnchorPoint = Vector2.new(1, 0)
+	menuClose.Position = UDim2.new(1, -8, 0, 6)
+	menuClose.Size = UDim2.fromOffset(90, 44)
+	menuClose.Visible = false
 	local godButton = button(list, "God mode: off")
 	godButton.Size = UDim2.new(1, -10, 0, 40)
 	godButton.LayoutOrder = 1
 	godButton.Visible = false
+
+	-- The camera looks through the middle of the whole screen. With a notch, that isn't the middle
+	-- of the safe area `gui` covers.
+	local fullGui = Instance.new("ScreenGui")
+	fullGui.Name = "WebSpadesFull"
+	fullGui.ScreenInsets = Enum.ScreenInsets.None
+	fullGui.ResetOnSpawn = false
+	fullGui.DisplayOrder = 3
+	fullGui.Parent = gui.Parent
+	local teamScale = Instance.new("UIScale")
+	teamScale.Parent = teamMenu
+	local weaponScale = Instance.new("UIScale")
+	weaponScale.Parent = weaponMenu
 
 	local self = setmetatable({
 		gui = gui,
@@ -365,13 +399,156 @@ function Hud.new(settings: Settings.Data, actions: Actions): Hud
 		settings = settings,
 		paletteRow = 1,
 		paletteCol = 1,
+		weaponTitle = weaponTitle,
+		menuClose = menuClose,
+		touch = false,
+		fullGui = fullGui,
+		teamScale = teamScale,
+		weaponScale = weaponScale,
+		lineSize = 18,
 	}, Hud)
 
 	menuButton.MouseButton1Click:Connect(function()
 		self:toggleMenu()
 	end)
+	menuClose.MouseButton1Click:Connect(function()
+		self:toggleMenu()
+	end)
+	local function refit()
+		if self.touch then
+			self:fit()
+		end
+	end
+	gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(refit)
+	GuiService:GetPropertyChangedSignal("TopbarInset"):Connect(refit)
 	self:buildMenu()
 	return self
+end
+
+-- Fit the touch layout to the screen: panels no larger than it, health and ammo just above the
+-- tool bar, and the menu button in the top bar, next to Roblox's own buttons.
+function Hud.fit(self: Hud)
+	local size = self.gui.AbsoluteSize
+	local function scale(panelSize: UDim2): number
+		return math.min(1, (size.X - 24) / panelSize.X.Offset, (size.Y - 24) / panelSize.Y.Offset)
+	end
+	self.teamScale.Scale = scale(self.teamMenu.Size)
+	self.weaponScale.Scale = scale(self.weaponMenu.Size)
+	self.menu.Size = UDim2.fromOffset(math.min(560, size.X - 24), math.min(600, size.Y - 16))
+	local above = 60 * TouchPad.scaleFor(size.Y)
+	self.health.Position = UDim2.new(0.5, -14, 1, -above)
+	self.ammo.Position = UDim2.new(0.5, 14, 1, -above)
+	self.god.Position = UDim2.new(0.5, 0, 1, -above - 30)
+	self.war.Position = UDim2.new(0.5, 0, 1, -above - 50)
+	local bar = GuiService.TopbarInset
+	self.menuButton.Position = UDim2.fromOffset(bar.Min.X + 8, bar.Min.Y + 8)
+end
+
+-- Lay the HUD out for touch, or for keyboard and mouse.
+function Hud.setTouch(self: Hud, touch: boolean)
+	self.touch = touch
+	self.health.TextSize = if touch then 30 else 56
+	self.health.AnchorPoint = if touch then Vector2.new(1, 1) else Vector2.new(0.5, 1)
+	self.health.Size = if touch then UDim2.fromOffset(90, 30) else UDim2.fromOffset(200, 56)
+	self.health.TextXAlignment = if touch then Enum.TextXAlignment.Right else Enum.TextXAlignment.Center
+	self.ammo.TextSize = if touch then 30 else 56
+	self.ammo.AnchorPoint = if touch then Vector2.new(0, 1) else Vector2.new(1, 1)
+	self.ammo.Size = if touch then UDim2.fromOffset(160, 30) else UDim2.fromOffset(300, 56)
+	self.ammo.TextXAlignment = if touch then Enum.TextXAlignment.Left else Enum.TextXAlignment.Right
+	self.god.TextSize = if touch then 18 else 28
+	self.war.TextSize = if touch then 18 else 28
+	self.center.TextSize = if touch then 24 else 36
+	self.center.Size = if touch then UDim2.new(0.9, 0, 0, 90) else UDim2.fromOffset(800, 120)
+	self.feed.Position = UDim2.fromOffset(16, if touch then 64 else 16)
+	self.messages.AnchorPoint = Vector2.new(0, if touch then 0 else 1)
+	self.messages.Position = if touch then UDim2.fromOffset(16, 150) else UDim2.new(0, 16, 1, -220)
+	self.messages.Size = UDim2.fromOffset(600, if touch then 60 else 160)
+	self.lineSize = if touch then 14 else 18
+	self.crosshair.Parent = if touch then self.fullGui else self.gui
+	self.weaponTitle.Text = if touch then "Choose weapon" else "Choose weapon (1, 2, 3)"
+	self.menuClose.Visible = touch
+	self.menuButton.Size = UDim2.fromOffset(64, if touch then 40 else 32)
+	if touch then
+		self:fit()
+	else
+		self.health.Position = UDim2.new(0.5, 0, 1, -12)
+		self.ammo.Position = UDim2.new(1, -70, 1, -12)
+		self.god.Position = UDim2.new(0.5, 0, 1, -70)
+		self.war.Position = UDim2.new(0.5, 0, 1, -100)
+		self.teamScale.Scale, self.weaponScale.Scale = 1, 1
+		self.menu.Size = UDim2.fromOffset(560, 600)
+		self.menuButton.Position = UDim2.fromOffset(16, 220)
+	end
+	self:buildMenu()
+end
+
+-- Menu contents on touch: bigger rows, − and + instead of left and right click, the choices that
+-- have a key on a computer, and no key bindings.
+local function buildTouchMenu(self: Hud)
+	local list = self.menuList
+	local s = self.settings
+	local order = 1
+	local function row(text: string): TextButton
+		order += 1
+		local b = button(list, text)
+		b.Size = UDim2.new(1, -10, 0, 44)
+		b.TextSize = 18
+		b.LayoutOrder = order
+		return b
+	end
+	local function stepper(text: () -> string, change: (direction: number) -> ())
+		local r = row(text())
+		r.AutoButtonColor = false
+		for _, direction in { -1, 1 } do
+			local b = button(r, if direction < 0 then "-" else "+")
+			b.Size = UDim2.new(0, 64, 1, 0)
+			b.Position = UDim2.fromScale(if direction < 0 then 0 else 1, 0)
+			b.AnchorPoint = Vector2.new(if direction < 0 then 0 else 1, 0)
+			b.BackgroundColor3 = Color3.fromRGB(70, 70, 70)
+			b.TextSize = 28
+			b.MouseButton1Click:Connect(function()
+				change(direction)
+				r.Text = text()
+				self.actions.settingsChanged()
+			end)
+		end
+	end
+	row("Choose team").MouseButton1Click:Connect(function()
+		self:toggleMenu()
+		self.actions.openTeams()
+	end)
+	row("Choose weapon").MouseButton1Click:Connect(function()
+		self:toggleMenu()
+		self.actions.openWeapons()
+	end)
+	stepper(function()
+		return `Look speed: {string.format("%.2f", s.touchSensitivity)}`
+	end, function(direction)
+		s.touchSensitivity = math.clamp(s.touchSensitivity * 1.1 ^ direction, 0.1, 10)
+	end)
+	stepper(function()
+		return `Field of view: {s.fov}°`
+	end, function(direction)
+		s.fov = math.clamp(s.fov + 5 * direction, 70, 100)
+	end)
+	local function switch(text: () -> string, flip: () -> ())
+		local r = row(text())
+		r.MouseButton1Click:Connect(function()
+			flip()
+			r.Text = text()
+		end)
+	end
+	switch(function()
+		return `Third person: {if s.thirdPerson then "on" else "off"}`
+	end, function()
+		self.actions.setThirdPerson(not s.thirdPerson)
+	end)
+	switch(function()
+		return `Debug overlay: {if s.debug then "on" else "off"}`
+	end, function()
+		s.debug = not s.debug
+		self.actions.settingsChanged()
+	end)
 end
 
 -- Menu contents: god mode, camera, sensitivity, field of view, debug, key bindings.
@@ -381,6 +558,10 @@ function Hud.buildMenu(self: Hud)
 		if child:IsA("GuiObject") and child ~= self.godButton then
 			child:Destroy()
 		end
+	end
+	if self.touch then
+		buildTouchMenu(self)
+		return
 	end
 	local order = 1
 	local function row(text: string, onClick: (() -> ())?): TextButton
@@ -483,9 +664,17 @@ function Hud.movePalette(self: Hud, dRow: number, dCol: number): number
 	return Hud.PALETTE[self.paletteRow][self.paletteCol]
 end
 
+-- Select a palette colour by its place.
+function Hud.selectPalette(self: Hud, row: number, col: number): number
+	self.paletteRow, self.paletteCol = row, col
+	return Hud.PALETTE[row][col]
+end
+
 export type View = {
 	alive: boolean,
 	waiting: boolean,
+	-- Just joined and hasn't chosen a team yet.
+	choosing: boolean,
 	health: number,
 	tool: number,
 	weapon: number,
@@ -536,6 +725,11 @@ function Hud.update(self: Hud, v: View)
 		self.ammo.Text = ""
 		self.ammoIcon.Visible = false
 	end
+	if self.touch then
+		-- `TouchControls` shows the tool and colour in hand and has its own palette.
+		self.ammoIcon.Visible = false
+		self.palette.Visible = false
+	end
 	for row = 1, 8 do
 		for col = 1, 8 do
 			local stroke = self.paletteCells[row][col]:FindFirstChildOfClass("UIStroke")
@@ -547,22 +741,32 @@ function Hud.update(self: Hud, v: View)
 
 	self.crosshair.Visible = v.alive
 	if v.crosshair then
-		self.crosshair.Position = UDim2.fromOffset(v.crosshair.X, v.crosshair.Y)
+		local p = v.crosshair
+		if self.touch then
+			-- From the safe area to the whole screen, where the crosshair is drawn on touch.
+			p += self.gui.AbsolutePosition - self.fullGui.AbsolutePosition
+		end
+		self.crosshair.Position = UDim2.fromOffset(p.X, p.Y)
 	else
 		self.crosshair.Position = UDim2.fromScale(0.5, 0.5)
 	end
 
-	if v.waiting then
+	if v.choosing then
+		self.center.Text = ""
+	elseif v.waiting then
 		self.center.Text = "Waiting to spawn…"
 	elseif not v.alive then
-		self.center.Text = `Respawning in {math.ceil(v.respawnIn)}\n1 Rifle   2 SMG   3 Shotgun`
+		self.center.Text = `Respawning in {math.ceil(v.respawnIn)}\n`
+			.. (if self.touch then "Tap your next weapon below" else "1 Rifle   2 SMG   3 Shotgun")
 	else
 		self.center.Text = ""
 	end
 	self.weaponMenu.Visible = v.showWeaponMenu
 	self.teamMenu.Visible = v.showTeamMenu
-	self.teamButtons[1].Text = `Blue ({v.teamCounts[1]})`
-	self.teamButtons[2].Text = `Green ({v.teamCounts[2]})`
+	for i, name in { "Blue", "Green" } do
+		local n = v.teamCounts[i]
+		self.teamButtons[i].Text = `{name}\n{n} {if n == 1 then "player" else "players"}`
+	end
 
 	-- Kill feed and messages.
 	for _, child in self.feed:GetChildren() do
@@ -571,8 +775,8 @@ function Hud.update(self: Hud, v: View)
 		end
 	end
 	for _, entry in v.killFeed do
-		local l = label(self.feed, entry.text, 18, entry.colour)
-		l.Size = UDim2.new(1, 0, 0, 20)
+		local l = label(self.feed, entry.text, self.lineSize, entry.colour)
+		l.Size = UDim2.new(1, 0, 0, self.lineSize + 2)
 		l.TextXAlignment = Enum.TextXAlignment.Left
 		l.Font = Enum.Font.Code
 	end
@@ -582,8 +786,8 @@ function Hud.update(self: Hud, v: View)
 		end
 	end
 	for _, text in v.messages do
-		local l = label(self.messages, text, 18, Color3.fromRGB(255, 90, 90))
-		l.Size = UDim2.new(1, 0, 0, 20)
+		local l = label(self.messages, text, self.lineSize, Color3.fromRGB(255, 90, 90))
+		l.Size = UDim2.new(1, 0, 0, self.lineSize + 2)
 		l.TextXAlignment = Enum.TextXAlignment.Left
 		l.Font = Enum.Font.Code
 	end

@@ -333,4 +333,125 @@ return function(test)
 		check.eq(a.session.life, "dead")
 		check.eq(a.session.killFeed[#a.session.killFeed].cause, Protocol.CAUSE_TEAM_CHANGE)
 	end)
+
+	test("a new player picks the team: no spawn before, and either team is fine", function()
+		local h = Harness.new(2)
+		local a = h:join(1, "Alice")
+		local b = h:join(2, "Bob")
+		h:run(0.2)
+		h:load(a)
+		b.session:setMap(h.match.header)
+		b.world = b.session.world :: any
+		h:run(1)
+		check.eq(a.session.life, "alive")
+		check.eq(server(h, 2).life, "waiting", "still choosing")
+		check.eq(b.session.team, 1, "the smaller team is suggested")
+		check.truthy(b.session.remotes[1].chosen)
+		check.falsy(a.session.remotes[2].chosen, "others don't count them yet")
+		b.session:chooseTeam(0)
+		h:run(0.2)
+		check.eq(b.session.life, "alive")
+		check.eq(server(h, 2).team, 0, "their pick, not the suggestion")
+		check.truthy(a.session.remotes[2].chosen)
+		check.eq(a.session.remotes[2].team, 0)
+		check.eq(#a.session.killFeed, 0, "the first choice is no team change")
+	end)
+
+	test("choosing before the world is ready spawns once it is", function()
+		local h = Harness.new(2)
+		local a = h:join(1, "Alice")
+		a.session:chooseTeam(1)
+		h:run(0.2)
+		check.eq(server(h, 1).life, "waiting")
+		a.session:setMap(h.match.header)
+		a.world = a.session.world :: any
+		h:run(0.2)
+		check.eq(a.session.life, "alive")
+		check.eq(server(h, 1).team, 1)
+	end)
+
+	-- Blue's area on rough ground: a river through it, a tall roof, a wall and a thin tree.
+	local function roughArea(): Harness.Harness
+		local h = Harness.new(0, function(w)
+			for x = 0, 99 do
+				for y = 0, 255 do
+					if x >= 40 and x < 60 then
+						w:setRaw(x, y, 2, Block.AIR)
+						w:setRaw(x, y, 3, Block.AIR)
+					elseif x >= 88 then
+						for z = 4, 30 do
+							w:setRaw(x, y, z, Block.DIRT)
+						end
+					elseif x == 30 or (x == 10 and y % 8 == 0) then
+						for z = 4, 8 do
+							w:setRaw(x, y, z, Block.DIRT)
+						end
+					end
+				end
+			end
+		end)
+		h.match.header.spawns = {
+			{ team = 0, areas = { { { 0, 20, 0 }, { 50, 100, 0 } } } },
+			{ team = 1, areas = { { { 100, 20, 0 }, { 120, 100, 0 } } } },
+		}
+		return h
+	end
+
+	test("spawn spots: spread over the area, on open dry ground", function()
+		local h = roughArea()
+		local seen, different = {}, 0
+		for _ = 1, 400 do
+			local at = h.match:spawnPoint(0)
+			local x, y = math.floor(at[1] * 2), math.floor(at[2] * 2)
+			check.truthy(at[1] >= 0 and at[1] <= 50 and at[2] >= 20 and at[2] <= 100, "inside the area")
+			check.truthy(math.abs(at[3] - Harness.GROUND) < 0.01, `on the ground, not in the river or on a roof ({at[3]} m)`)
+			for dx = -1, 1 do
+				for dy = -1, 1 do
+					check.truthy(h.world:topBlock(x + dx, y + dy) <= 3, "not inside a wall")
+				end
+			end
+			if not seen[x + y * 256] then
+				seen[x + y * 256] = true
+				different += 1
+			end
+		end
+		check.truthy(different > 350, `{different} different spots of 400`)
+	end)
+
+	test("spawn spots: away from enemies and not on top of anyone", function()
+		local h = roughArea()
+		local a, b = h:duel()
+		local enemy, friend = server(h, 2), server(h, 1)
+		enemy.body.x, enemy.body.y = 35, 30
+		friend.body.x, friend.body.y = 10, 90
+		for _ = 1, 200 do
+			local at = h.match:spawnPoint(0)
+			local function away(p: any): number
+				return math.sqrt((p.body.x - at[1]) ^ 2 + (p.body.y - at[2]) ^ 2)
+			end
+			check.truthy(away(enemy) >= 39, `{away(enemy)} m from the enemy`)
+			check.truthy(away(friend) >= 1.9, `{away(friend)} m from a teammate`)
+		end
+		check.truthy(a and b)
+	end)
+
+	test("a map without spawn areas: an area in each half; all sea falls back to the nearest ground", function()
+		local h = Harness.new(0)
+		h.match.header.spawns = {}
+		for team = 0, 1 do
+			for _ = 1, 50 do
+				local at = h.match:spawnPoint(team)
+				check.near(at[1], if team == 0 then 32 else 96, 8.5, "in the middle of the half")
+				check.near(at[2], 64, 16.5)
+			end
+		end
+		for x = 0, 127 do
+			for y = 0, 255 do
+				h.world:setRaw(x, y, 2, Block.AIR)
+				h.world:setRaw(x, y, 3, Block.AIR)
+			end
+		end
+		local at = h.match:spawnPoint(0)
+		check.near(at[1], 64.25, 0.01, "the shore")
+	end)
 end

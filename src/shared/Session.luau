@@ -49,6 +49,8 @@ export type Remote = {
 	id: number,
 	name: string,
 	team: number,
+	-- Has chosen a team; until then `team` is only the one suggested to them.
+	chosen: boolean,
 	alive: boolean,
 	tool: number,
 	colour: number,
@@ -81,6 +83,7 @@ export type Session = typeof(setmetatable(
 		mapName: string,
 		-- Own player.
 		team: number,
+		chosen: boolean,
 		life: "waiting" | "alive" | "dead",
 		health: number,
 		body: Movement.Body,
@@ -153,6 +156,7 @@ function Session.new(send: Send, decompress: (data: buffer) -> buffer): Session
 		fogColour = 0x80E8FF,
 		mapName = "",
 		team = 0,
+		chosen = false,
 		life = "waiting" :: "waiting" | "alive" | "dead",
 		health = 0,
 		body = Movement.newBody(0, 0, 0),
@@ -202,7 +206,8 @@ function Session.new(send: Send, decompress: (data: buffer) -> buffer): Session
 end
 
 -- The map header has arrived: make the player's copy of the world (empty until regions stream
--- in), apply queued messages and tell the server we're ready to spawn.
+-- in), apply queued messages and tell the server we're ready. We spawn once we have chosen a
+-- team, too.
 function Session.setMap(self: Session, header: MapPackage.Header)
 	local world = MapPackage.newWorld(header, true)
 	self.header = header
@@ -236,6 +241,7 @@ function Session.remote(self: Session, id: number): Remote
 			id = id,
 			name = "?",
 			team = 0,
+			chosen = false,
 			alive = false,
 			tool = Tools.GUN,
 			colour = 0x7F7F7F,
@@ -289,6 +295,7 @@ function Session.receive(self: Session, buf: buffer)
 		local id = Protocol.ru8(r)
 		local remote = self:remote(id)
 		remote.team = Protocol.ru8(r)
+		remote.chosen = Protocol.rbool(r)
 		remote.name = Protocol.rstr(r)
 		if id == self.myId then
 			self.team = remote.team
@@ -426,7 +433,8 @@ function Session.receive(self: Session, buf: buffer)
 		remote.colour = Protocol.ru32(r)
 	elseif kind == Protocol.SV_TEAM then
 		local id, team = Protocol.ru8(r), Protocol.ru8(r)
-		self:remote(id).team = team
+		local remote = self:remote(id)
+		remote.team, remote.chosen = team, true
 		if id == self.myId then
 			self.team = team
 		end
@@ -490,14 +498,8 @@ function Session.focusPoints(self: Session): { { number } }
 	end
 	local world, header = self.world, self.header
 	if self.life ~= "alive" and world and header then
-		local areas = MapPackage.spawnAreas(header, self.team)
-		for _, area in areas do
+		for _, area in MapPackage.spawnAreas(header, self.team) do
 			table.insert(points, { (area[1][1] + area[2][1]) / 2, (area[1][2] + area[2][2]) / 2 })
-		end
-		if #areas == 0 then
-			-- Maps without spawn areas spawn teams on the quarter lines.
-			local quarter = if self.team == 0 then 0.25 else 0.75
-			table.insert(points, { world.sizeX * 0.5 * quarter, world.sizeY * 0.25 })
 		end
 	end
 	return points
@@ -713,6 +715,7 @@ function Session.sendInputs(self: Session)
 end
 
 function Session.chooseTeam(self: Session, team: number)
+	self.chosen = true
 	self.send.event(Protocol.message(Protocol.CL_CHOOSE_TEAM, function(w)
 		Protocol.u8(w, team)
 	end))

@@ -36,6 +36,13 @@ Match.MAX_QUEUE = 64
 -- Region requests: served at most this many per second per player, at most this many waiting.
 Match.REGIONS_PER_SECOND = 8
 Match.MAX_REGION_REQUESTS = 4
+-- A spawn is the best of this many random spots in the team's area.
+Match.SPAWN_TRIES = 64
+-- Spots within this height (blocks, 4 m) of the area's usual ground are neither roofs nor pits.
+Match.SPAWN_LEVEL = 8
+-- Spawns keep this far (m) from living enemies, and this far from everyone.
+Match.SPAWN_ENEMY_DISTANCE = 40
+Match.SPAWN_SPACING = 2
 
 local P = PlayerSim.PARAMS
 local TICK = Movement.TICK
@@ -52,6 +59,8 @@ export type Config = {
 	fogColour: number,
 	-- Compresses region snapshots (zstd through EncodingService in Roblox).
 	compress: (payload: buffer) -> buffer,
+	-- Random numbers in [0, 1) for spawn spots (`math.random` unless a test gives its own).
+	random: (() -> number)?,
 }
 
 type Past = { tick: number, x: number, y: number, z: number, crouched: boolean, yaw: number }
@@ -60,7 +69,9 @@ type Queued = { seq: number, frame: Protocol.Frame, view: number }
 export type Player = {
 	id: number,
 	name: string,
+	-- Until the player has chosen, the team suggested to them (the smaller one).
 	team: number,
+	chosen: boolean,
 	body: Movement.Body,
 	frame: Protocol.Frame,
 	tools: Tools.State,
@@ -98,7 +109,6 @@ export type Match = typeof(setmetatable(
 		tick: number,
 		players: { [number]: Player },
 		order: { number },
-		spawnCount: { [number]: number },
 		blockDamage: { [number]: { damage: number, tick: number } },
 		pendingBlocks: { Protocol.BlockChange },
 		posScale: number,
@@ -130,7 +140,6 @@ function Match.new(world: World.World, header: MapPackage.Header, config: Config
 		tick = 0,
 		players = {},
 		order = {},
-		spawnCount = { [0] = 0, [1] = 0 },
 		blockDamage = {},
 		pendingBlocks = {},
 		posScale = Protocol.positionScale(world.sizeX, world.sizeY, world.sizeZ),
@@ -179,6 +188,7 @@ local function joinedMessage(p: Player): buffer
 	return Protocol.message(Protocol.SV_JOINED, function(w)
 		Protocol.u8(w, p.id)
 		Protocol.u8(w, p.team)
+		Protocol.bool(w, p.chosen)
 		Protocol.str(w, p.name)
 	end)
 end
@@ -236,8 +246,8 @@ function Match.teamCounts(self: Match): { [number]: number }
 end
 
 -- A player joins: they get the welcome and everyone they need to know about. They spawn once
--- their client reports its world is ready, and ask for the regions around them (with every
--- change made so far) as they need them.
+-- their client reports its world is ready and they have chosen a team, and ask for the regions
+-- around them (with every change made so far) as they need them.
 function Match.join(self: Match, pid: number, name: string, godAllowed: boolean)
 	local counts = self:teamCounts()
 	local team = if counts[1] < counts[0] then 1 else 0
@@ -245,6 +255,7 @@ function Match.join(self: Match, pid: number, name: string, godAllowed: boolean)
 		id = pid,
 		name = name,
 		team = team,
+		chosen = false,
 		body = Movement.newBody(0, 0, 0),
 		frame = Protocol.newFrame(),
 		tools = Tools.newState(Tools.RIFLE, Match.DEFAULT_BLOCK_COLOUR),
@@ -319,27 +330,26 @@ function Match.leave(self: Match, pid: number)
 	end))
 end
 
--- A standing spot on dry ground in column (x, y) (block coordinates), searching outward.
+-- The top block of column (x, y) if it is open, dry ground (the sea is the world's bare floor).
+function Match.dryGround(self: Match, x: number, y: number): number?
+	local z, value = self.world:topBlock(x, y)
+	return if z >= World.FLOOR_LAYERS and Block.isSolid(value) then z else nil
+end
+
+-- Feet position of a player standing on block (x, y, z).
+local function standingOn(x: number, y: number, z: number): { number }
+	return { (x + 0.5) * 0.5, (y + 0.5) * 0.5, (z + 1) * 0.5 + Movement.SKIN }
+end
+
+-- The dry ground nearest to column (x, y), searching outward.
 function Match.dryStandingSpot(self: Match, x: number, y: number): { number }
 	local world = self.world
-	local function top(cx: number, cy: number): number?
-		if cx < 0 or cy < 0 or cx >= world.sizeX or cy >= world.sizeY then
-			return nil
-		end
-		for z = world.sizeZ - 1, 0, -1 do
-			local v = world:get(cx, cy, z)
-			if v ~= Block.AIR then
-				return if Block.isSolid(v) then z else nil
-			end
-		end
-		return nil
-	end
 	for r = 0, math.max(world.sizeX, world.sizeY) do
 		for d = -r, r do
 			for _, c in { { x + d, y - r }, { x + d, y + r }, { x - r, y + d }, { x + r, y + d } } do
-				local z = top(c[1], c[2])
+				local z = self:dryGround(c[1], c[2])
 				if z then
-					return { (c[1] + 0.5) * 0.5, (c[2] + 0.5) * 0.5, (z + 1) * 0.5 + Movement.SKIN }
+					return standingOn(c[1], c[2], z)
 				end
 			end
 		end
@@ -347,23 +357,81 @@ function Match.dryStandingSpot(self: Match, x: number, y: number): { number }
 	return { x * 0.5, y * 0.5, world.sizeZ * 0.5 }
 end
 
--- Where the next player of a team spawns: cycling over points in the map's spawn areas, or
--- the quarter lines when the map has none.
-function Match.spawnPoint(self: Match, team: number): { number }
-	local n = self.spawnCount[team]
-	self.spawnCount[team] = n + 1
-	local areas = MapPackage.spawnAreas(self.header, team)
-	if #areas > 0 then
-		local area = areas[n % #areas + 1]
-		local min, max = area[1], area[2]
-		-- A 3 × 3 grid of points inside the area.
-		local i, j = (n // #areas) % 3, (n // (#areas * 3)) % 3
-		local x = min[1] + (max[1] - min[1]) * (i + 0.5) / 3
-		local y = min[2] + (max[2] - min[2]) * (j + 0.5) / 3
-		return self:dryStandingSpot(math.floor(x / 0.5), math.floor(y / 0.5))
+-- What is wrong with spawning on block (x, y, z), worst first; 0 is a good spot. `usual` is the
+-- height of the area's ground (blocks).
+function Match.spawnFaults(self: Match, team: number, x: number, y: number, z: number, usual: number): number
+	local faults = 0
+	local blocked, edge = false, false
+	for dx = -1, 1 do
+		for dy = -1, 1 do
+			local top = self.world:topBlock(x + dx, y + dy)
+			blocked = blocked or top > z
+			edge = edge or top < z - 2
+		end
 	end
-	local x = if team == 0 then self.world.sizeX // 4 else self.world.sizeX * 3 // 4
-	return self:dryStandingSpot(x, self.world.sizeY // 2)
+	if blocked then
+		faults += 16 -- a wall where the player would stand
+	end
+	local at = standingOn(x, y, z)
+	local crowded, enemyNear = false, false
+	for _, p in self.players do
+		if p.life == "alive" then
+			local bx, by, bz = p.body.x - at[1], p.body.y - at[2], p.body.z - at[3]
+			local d = math.sqrt(bx * bx + by * by + bz * bz)
+			crowded = crowded or d < Match.SPAWN_SPACING
+			enemyNear = enemyNear or (p.team ~= team and d < Match.SPAWN_ENEMY_DISTANCE)
+		end
+	end
+	if crowded then
+		faults += 8
+	end
+	if enemyNear then
+		faults += 4
+	end
+	if math.abs(z - usual) > Match.SPAWN_LEVEL then
+		faults += 2 -- a roof or a pit
+	end
+	if edge then
+		faults += 1 -- a treetop or the rim of a hole
+	end
+	return faults
+end
+
+-- Where the next player of a team spawns: a random good spot in one of its spawn areas.
+function Match.spawnPoint(self: Match, team: number): { number }
+	local random: () -> number = self.config.random or function()
+		return math.random()
+	end
+	local areas = MapPackage.spawnAreas(self.header, team)
+	local area = areas[math.floor(random() * #areas) + 1]
+	local min, max = area[1], area[2]
+	local spots: { { number } } = {}
+	local heights: { number } = {}
+	for _ = 1, Match.SPAWN_TRIES do
+		local x = math.floor((min[1] + (max[1] - min[1]) * random()) / 0.5)
+		local y = math.floor((min[2] + (max[2] - min[2]) * random()) / 0.5)
+		local z = self:dryGround(x, y)
+		if z then
+			table.insert(spots, { x, y, z })
+			table.insert(heights, z)
+		end
+	end
+	if #spots == 0 then
+		return self:dryStandingSpot((min[1] + max[1]) // 1, (min[2] + max[2]) // 1)
+	end
+	table.sort(heights)
+	local usual = heights[(#heights + 1) // 2]
+	local best, fewest = spots[1], math.huge
+	for _, s in spots do
+		local faults = self:spawnFaults(team, s[1], s[2], s[3], usual)
+		if faults < fewest then
+			best, fewest = s, faults
+		end
+		if faults == 0 then
+			break
+		end
+	end
+	return standingOn(best[1], best[2], best[3])
 end
 
 function Match.spawn(self: Match, p: Player)
@@ -459,7 +527,9 @@ function Match.receive(self: Match, pid: number, buf: buffer): boolean
 		elseif kind == Protocol.CL_WORLD_READY then
 			if p.life == "waiting" and not p.ready then
 				p.ready = true
-				self:spawn(p)
+				if p.chosen then
+					self:spawn(p)
+				end
 			end
 		elseif kind == Protocol.CL_CHOOSE_TEAM then
 			self:chooseTeam(p, math.clamp(Protocol.ru8(r), 0, 1))
@@ -526,17 +596,22 @@ function Match.queueInputs(self: Match, p: Player, firstSeq: number, viewTick: n
 end
 
 function Match.chooseTeam(self: Match, p: Player, team: number)
-	if team == p.team then
+	local first = not p.chosen
+	if team == p.team and not first then
 		return
 	end
 	if p.life == "alive" then
 		self:kill(p, nil, Protocol.CAUSE_TEAM_CHANGE, 0)
 	end
 	p.team = team
+	p.chosen = true
 	self:broadcast(Protocol.message(Protocol.SV_TEAM, function(w)
 		Protocol.u8(w, p.id)
 		Protocol.u8(w, team)
 	end))
+	if first and p.ready then
+		self:spawn(p)
+	end
 end
 
 function Match.setGod(self: Match, p: Player, on: boolean)

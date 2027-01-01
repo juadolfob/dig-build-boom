@@ -42,8 +42,9 @@ Renderer.__index = Renderer
 -- (`Effects.FOG_END`), since nothing further away is visible.
 Renderer.VIEW_DISTANCE = 110
 -- Time spent building meshes per frame (s): this share of the frame, at least MIN_BUDGET and
--- at most BUDGET, so higher frame rates keep their frames short (one build still runs whole).
-Renderer.BUDGET = 0.004
+-- at most BUDGET, so higher frame rates keep their frames short. Chunks that are only loading
+-- stop when it is used up and go on in the next frame; a chunk changed lately is built whole.
+Renderer.BUDGET = 0.01
 Renderer.MIN_BUDGET = 0.001
 Renderer.BUDGET_SHARE = 0.25
 -- Chunks being built at once (bakes, mesh copies and parts are made asynchronously). Each
@@ -99,6 +100,8 @@ local GRID = CHUNK * 2 + 1
 -- its error when a bake failed.
 local BUDGET_FULL = "memory budget full"
 local BAKE_FAILED = "bake: "
+-- Error that ends the meshing of a chunk that changed or isn't needed any more.
+local OUTDATED = "outdated"
 
 local NORMALS: { Vector3 } = {}
 for f, face in Mesher.FACES do
@@ -152,6 +155,11 @@ export type Renderer = typeof(setmetatable(
 		retired: { { parts: { MeshPart }, meshes: { EditableMesh }, frames: number, at: number } },
 		queue: { ChunkState },
 		inFlight: number,
+		-- Builds resting until the next frame, oldest first, when they have to rest in this one
+		-- (os.clock()), and whether a loading chunk is being meshed (one at a time).
+		resting: { thread },
+		deadline: number,
+		meshing: boolean,
 		-- Whether chunks are baked (false after BAKE_FAILURES failures in a row), and that count.
 		baking: boolean,
 		bakeFailures: number,
@@ -206,6 +214,9 @@ function Renderer.new(
 		retired = {},
 		queue = {},
 		inFlight = 0,
+		resting = {},
+		deadline = 0,
+		meshing = false,
 		baking = true,
 		bakeFailures = 0,
 		coolingCount = 0,
@@ -270,6 +281,21 @@ function Renderer.chunkCount(self: Renderer): (number, number, number)
 	return n, #self.queue, parked
 end
 
+-- Mesh parts on screen: baked, and still editable.
+function Renderer.partCounts(self: Renderer): (number, number)
+	local baked, editable = 0, 0
+	for _, c in self.chunks do
+		if c.parked then
+			continue
+		elseif #c.meshes > 0 then
+			editable += #c.parts
+		else
+			baked += #c.parts
+		end
+	end
+	return baked, editable
+end
+
 -- Mark the chunk of a block (and neighbours touching it) for rebuilding, ahead of chunks that
 -- are only loading.
 function Renderer.markBlock(self: Renderer, x: number, y: number, z: number)
@@ -310,8 +336,13 @@ end
 -- Centring keeps the part's bounding box (which Roblox culls by) on the geometry. To save
 -- budget, quads facing the same way share corner vertices, and corners share one colour per
 -- distinct shade, one normal per direction and a single UV (instead of each corner getting its
--- own vertex, colour, normal and UV).
-local function newMesh(quads: Mesher.Quads, first: number, last: number): (EditableMesh?, Vector3)
+-- own vertex, colour, normal and UV). `rest` as in `Mesher.merge`.
+local function newMesh(
+	quads: Mesher.Quads,
+	first: number,
+	last: number,
+	rest: (() -> ())?
+): (EditableMesh?, Vector3)
 	local em = AssetService:CreateEditableMesh({})
 	if not em then
 		return nil, Vector3.zero
@@ -327,15 +358,19 @@ local function newMesh(quads: Mesher.Quads, first: number, last: number): (Edita
 	local mx, my, mz = (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2, (lo[3] + hi[3]) / 2
 	local vertexIds: { [number]: number } = {}
 	local colourIds: { [number]: number } = {}
-	local normalIds = table.create(6, 0)
+	local faceNormals: { { number } } = {}
 	for f = 1, 6 do
-		normalIds[f] = em:AddNormal(NORMALS[f])
+		local id = em:AddNormal(NORMALS[f])
+		faceNormals[f] = { id, id, id }
 	end
 	local uv = em:AddUV(Vector2.zero)
 	local uvs = { uv, uv, uv }
 	local ids = table.create(4, 0)
 	local colours = table.create(4, 0)
 	for i = first, last do
+		if rest and i % 16 == 0 then
+			rest()
+		end
 		local base = (i - 1) * 12
 		local f = dir[i]
 		for k = 0, 3 do
@@ -362,8 +397,7 @@ local function newMesh(quads: Mesher.Quads, first: number, last: number): (Edita
 		if flip[i] then
 			a, b, c, d = 2, 3, 4, 1
 		end
-		local normal = normalIds[f]
-		local normals = { normal, normal, normal }
+		local normals = faceNormals[f]
 		local f1 = em:AddTriangle(ids[a], ids[b], ids[c])
 		em:SetFaceColors(f1, { colours[a], colours[b], colours[c] })
 		em:SetFaceNormals(f1, normals)
@@ -444,7 +478,8 @@ end
 local function makeParts(
 	quads: Mesher.Quads,
 	transparency: number,
-	editable: boolean
+	editable: boolean,
+	rest: (() -> ())?
 ): ({ MeshPart }?, { EditableMesh }?, string?)
 	local parts: { MeshPart }, meshes: { EditableMesh } = {}, {}
 	local function fail(err: string): (nil, nil, string)
@@ -459,7 +494,7 @@ local function makeParts(
 	local first = 1
 	while first <= quads.count do
 		local last = math.min(first + Renderer.MAX_QUADS - 1, quads.count)
-		local ok, result, offset = pcall(newMesh, quads, first, last)
+		local ok, result, offset = pcall(newMesh, quads, first, last, rest)
 		if not ok then
 			return fail("mesh: " .. tostring(result))
 		end
@@ -569,21 +604,56 @@ local function bakeFailed(self: Renderer, reason: string)
 	end
 end
 
-function Renderer.buildChunk(self: Renderer, c: ChunkState)
+-- Queue a chunk for another build: ahead of loading chunks if it changed lately.
+local function requeue(self: Renderer, c: ChunkState)
+	if self.chunks[c.key] ~= c or c.queued then
+		return
+	end
+	c.queued = true
+	if os.clock() - c.editedAt < Renderer.COOL_AFTER then
+		table.insert(self.queue, 1, c)
+	else
+		table.insert(self.queue, c)
+	end
+end
+
+-- The quads of a chunk. When it may rest, it gives up (OUTDATED) if the chunk changes or leaves
+-- the view meanwhile.
+local function meshChunk(self: Renderer, c: ChunkState, rest: (() -> ())?): Mesher.MeshData
 	local version = c.version
 	local damagedCells = self.damagedCells
 	local w = self.world
-	local data = Mesher.build(self.world, c.cx, c.cy, c.cz, self.damage, function(cx, cy, cz)
+	local pause = rest
+		and function()
+			(rest :: () -> ())()
+			if c.version ~= version or self.chunks[c.key] ~= c or not c.wanted then
+				error(OUTDATED, 0)
+			end
+		end
+	local data = Mesher.build(w, c.cx, c.cy, c.cz, self.damage, function(cx, cy, cz)
 		return damagedCells[cx + w.cellsX * (cy + w.cellsY * cz)] == true
-	end)
-	data.opaque = Mesher.merge(data.opaque)
-	data.water = Mesher.merge(data.water)
+	end, pause)
+	data.opaque = Mesher.merge(data.opaque, pause)
+	data.water = Mesher.merge(data.water, pause)
+	return data
+end
+
+-- Turn the quads of chunk `c`, meshed at `version`, into parts and show them instead of the old
+-- ones. Yields.
+local function showChunk(
+	self: Renderer,
+	c: ChunkState,
+	version: number,
+	data: Mesher.MeshData,
+	rest: (() -> ())?
+)
 	local triangles = (data.opaque.count + data.water.count) * 2
 	c.lastTriangles = triangles
 	-- Meshed bigger than planned and it doesn't fit: leave it to the distant terrain until the
 	-- next plan (chunks within NEAR always try).
 	if c.dist > ViewPlan.NEAR and self.triangles - c.triangles + triangles > self:planCapacity() then
 		c.wanted = false
+		c.building = false
 		self.plannedAt = 0
 		return
 	end
@@ -597,89 +667,116 @@ function Renderer.buildChunk(self: Renderer, c: ChunkState)
 			and self.editableTriangles - c.editable + triangles <= self:hotCapacity()
 		)
 	self.inFlight += 1
-	c.building = true
-	task.spawn(function()
-		local parts, meshes, err = makeParts(data.opaque, 0, editable)
-		if parts and meshes then
-			local wParts, wMeshes, wErr = makeParts(data.water, Renderer.WATER_TRANSPARENCY, editable)
-			if wParts and wMeshes then
-				for _, p in wParts do
-					table.insert(parts, p)
-				end
-				for _, m in wMeshes do
-					table.insert(meshes, m)
-				end
-			else
-				for _, p in parts do
-					p:Destroy()
-				end
-				for _, m in meshes do
-					m:Destroy()
-				end
-				parts, meshes, err = nil, nil, wErr
+	local parts, meshes, err = makeParts(data.opaque, 0, editable, rest)
+	if parts and meshes then
+		local wParts, wMeshes, wErr = makeParts(data.water, Renderer.WATER_TRANSPARENCY, editable, rest)
+		if wParts and wMeshes then
+			for _, p in wParts do
+				table.insert(parts, p)
 			end
-		end
-		self.inFlight -= 1
-		c.building = false
-		if not parts or not meshes then
-			-- Keep the old mesh on screen and try again shortly.
-			local reason = err or "unknown error"
-			self.failures += 1
-			self.lastError = reason
-			if isBakeError(reason) then
-				bakeFailed(self, string.sub(reason, #BAKE_FAILED + 1))
-				c.retryAt = os.clock() + 0.5 + math.random()
-			elseif isBudgetError(reason) then
-				budgetFull(self, c)
-			else
-				warn(`could not build chunk {c.cx},{c.cy},{c.cz}: {reason}`)
-				c.retryAt = os.clock() + 1 + math.random()
+			for _, m in wMeshes do
+				table.insert(meshes, m)
 			end
-			if self.chunks[c.key] == c and not c.queued then
-				c.queued = true
-				table.insert(self.queue, c)
-			end
-			return
-		end
-		if self.chunks[c.key] ~= c or (c.parked and #meshes > 0) then
-			-- Unloaded meanwhile, or left the view (editable meshes aren't kept out of view).
+		else
 			for _, p in parts do
 				p:Destroy()
 			end
 			for _, m in meshes do
 				m:Destroy()
 			end
+			parts, meshes, err = nil, nil, wErr
+		end
+	end
+	self.inFlight -= 1
+	c.building = false
+	if not parts or not meshes then
+		-- Keep the old mesh on screen and try again shortly.
+		local reason = err or "unknown error"
+		self.failures += 1
+		self.lastError = reason
+		if isBakeError(reason) then
+			bakeFailed(self, string.sub(reason, #BAKE_FAILED + 1))
+			c.retryAt = os.clock() + 0.5 + math.random()
+		elseif isBudgetError(reason) then
+			budgetFull(self, c)
+		else
+			warn(`could not build chunk {c.cx},{c.cy},{c.cz}: {reason}`)
+			c.retryAt = os.clock() + 1 + math.random()
+		end
+		requeue(self, c)
+		return
+	end
+	if self.chunks[c.key] ~= c or (c.parked and #meshes > 0) then
+		-- Unloaded meanwhile, or left the view (editable meshes aren't kept out of view).
+		for _, p in parts do
+			p:Destroy()
+		end
+		for _, m in meshes do
+			m:Destroy()
+		end
+		return
+	end
+	if not editable and #parts > 0 then
+		self.bakeFailures = 0
+	end
+	local centre = CFrame.new(Units.toRoblox((c.cx + 0.5) * CHUNK, (c.cy + 0.5) * CHUNK, (c.cz + 0.5) * CHUNK))
+	for _, p in parts do
+		p:PivotTo(centre)
+		p.Parent = if c.parked then nil else self.folder
+	end
+	-- Baked parts show a frame late: the old ones stay until then, and a chunk shown for the
+	-- first time stays covered by the distant terrain until then.
+	if not editable and #parts > 0 and #c.parts == 0 then
+		c.shownFrom = self.frames + Renderer.RETIRE_FRAMES
+	end
+	clearChunk(self, c, not editable)
+	c.parts, c.meshes = parts, meshes
+	c.built = version
+	c.triangles = triangles
+	c.editable = if #meshes > 0 then triangles else 0
+	self.triangles += c.triangles
+	self.editableTriangles += c.editable
+	self.meshCount += #meshes
+	if #meshes > 0 then
+		self.hot[c.key] = c
+	end
+	-- Changed again while building: queue another pass.
+	if c.built < c.version then
+		requeue(self, c)
+	end
+end
+
+function Renderer.buildChunk(self: Renderer, c: ChunkState)
+	local version = c.version
+	-- Changed lately: shown in this frame. Loading chunks may take several.
+	local rest: (() -> ())? = nil
+	if os.clock() - c.editedAt >= Renderer.COOL_AFTER then
+		self.meshing = true
+		rest = function()
+			if os.clock() >= self.deadline then
+				table.insert(self.resting, coroutine.running())
+				coroutine.yield()
+			end
+		end
+	end
+	c.building = true
+	task.spawn(function()
+		local ok, result: any = pcall(meshChunk, self, c, rest)
+		if rest then
+			self.meshing = false
+		end
+		if ok then
+			showChunk(self, c, version, result, rest)
 			return
 		end
-		if not editable and #parts > 0 then
-			self.bakeFailures = 0
+		c.building = false
+		if result ~= OUTDATED then
+			warn(`could not mesh chunk {c.cx},{c.cy},{c.cz}: {result}`)
+			self.failures += 1
+			self.lastError = tostring(result)
+			c.retryAt = os.clock() + 1 + math.random()
 		end
-		local centre = CFrame.new(Units.toRoblox((c.cx + 0.5) * CHUNK, (c.cy + 0.5) * CHUNK, (c.cz + 0.5) * CHUNK))
-		for _, p in parts do
-			p:PivotTo(centre)
-			p.Parent = if c.parked then nil else self.folder
-		end
-		-- Baked parts show a frame late: the old ones stay until then, and a chunk shown for the
-		-- first time stays covered by the distant terrain until then.
-		if not editable and #parts > 0 and #c.parts == 0 then
-			c.shownFrom = self.frames + Renderer.RETIRE_FRAMES
-		end
-		clearChunk(self, c, not editable)
-		c.parts, c.meshes = parts, meshes
-		c.built = version
-		c.triangles = triangles
-		c.editable = if #meshes > 0 then triangles else 0
-		self.triangles += c.triangles
-		self.editableTriangles += c.editable
-		self.meshCount += #meshes
-		if #meshes > 0 then
-			self.hot[c.key] = c
-		end
-		-- Changed again while building: queue another pass.
-		if c.built < c.version and not c.queued then
-			c.queued = true
-			table.insert(self.queue, c)
-		end
+		requeue(self, c)
 	end)
 end
 
@@ -715,6 +812,8 @@ function Renderer.regionUnloaded(self: Renderer, rx: number, ry: number)
 				if c then
 					clearChunk(self, c)
 					c.built = 0
+					-- A build going on reads blocks that are gone.
+					c.version += 1
 					if c.parked then
 						self.chunks[key] = nil
 					end
@@ -995,9 +1094,23 @@ function Renderer.update(self: Renderer, camX: number, camY: number, fx: number,
 	self.lastUpdate = now
 	local budget = math.clamp(frame * Renderer.BUDGET_SHARE, Renderer.MIN_BUDGET, Renderer.BUDGET)
 	local started = os.clock()
+	self.deadline = started + budget
+	-- Go on with the builds that rested.
+	local resting = self.resting
+	self.resting = {}
+	for _, build in resting do
+		if os.clock() < self.deadline then
+			task.spawn(build)
+		else
+			table.insert(self.resting, build)
+		end
+	end
 	local deferred = {}
 	local allowed = self:allowedInFlight()
-	while #self.queue > 0 and self.inFlight < allowed and os.clock() - started < budget do
+	while #self.queue > 0 and self.inFlight < allowed and os.clock() < self.deadline do
+		if self.meshing and now - self.queue[1].editedAt >= Renderer.COOL_AFTER then
+			break
+		end
 		local c = table.remove(self.queue, 1) :: ChunkState
 		if c.retryAt > started then
 			-- Failed recently; keep it queued for later.

@@ -228,14 +228,18 @@ type Cell = {
 -- design). Quads of one direction, plane and size merge with their neighbours when the colours
 -- interpolated over the merged quad equal the originals everywhere: quads of one flat colour
 -- into rectangles, quads whose colour only changes along v into runs along u, and quads whose
--- colour only changes along u into runs along v.
-function Mesher.merge(q: Quads): Quads
+-- colour only changes along u into runs along v. `pause` is called every now and then, so the
+-- caller can spread the work over several frames by yielding in it.
+function Mesher.merge(q: Quads, pause: (() -> ())?): Quads
 	local out = newQuads()
 	type Group = { f: number, plane: number, s: number, cells: { [number]: Cell } }
 	local groups: { [string]: Group } = {}
 	local order: { string } = {}
 	local pos, col = q.pos, q.col
 	for i = 1, q.count do
+		if pause and i % 32 == 0 then
+			pause()
+		end
 		local f = q.dir[i]
 		local face = FACES[f]
 		local na, ua, va = axisOf(face.n), axisOf(face.u), axisOf(face.v)
@@ -307,6 +311,9 @@ function Mesher.merge(q: Quads): Quads
 	end
 
 	for _, key in order do
+		if pause then
+			pause()
+		end
 		local group = groups[key]
 		local g, f, plane, s = group.cells, group.f, group.plane, group.s
 		local keys = {}
@@ -406,13 +413,15 @@ end
 
 -- Build the quads of chunk (ccx, ccy, ccz) (16 m units). `damage(x, y, z)` gives block damage
 -- (0–100) for darkening; `damagedCell(cx, cy, cz)` says whether any block of a cell is damaged.
+-- `pause` is called for every row of cells, as in `merge`.
 function Mesher.build(
 	world: World.World,
 	ccx: number,
 	ccy: number,
 	ccz: number,
 	damage: ((x: number, y: number, z: number) -> number)?,
-	damagedCell: ((cx: number, cy: number, cz: number) -> boolean)?
+	damagedCell: ((cx: number, cy: number, cz: number) -> boolean)?,
+	pause: (() -> ())?
 ): MeshData
 	local data: MeshData = { opaque = newQuads(), water = newQuads() }
 	local size = Mesher.CHUNK_CELLS
@@ -446,6 +455,9 @@ function Mesher.build(
 
 	for cz = cz0, cz1 do
 		for cy = cy0, cy1 do
+			if pause then
+				pause()
+			end
 			for cx = cx0, cx1 do
 				if uniform and cx > cx0 and cx < cx1 and cy > cy0 and cy < cy1 and cz > cz0 and cz < cz1 then
 					continue

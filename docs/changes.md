@@ -5,6 +5,7 @@ Every OpenSpec change so far, oldest first: why it was made, what it did, and wh
 Status:
 - ✅ **archived:** done and closed;
 - 🟢 **built:** implemented, committed and synced into `openspec/specs/`; only Studio playtest tasks are open;
+- 🛠️ **in progress:** partly built, not synced into `openspec/specs/` yet;
 - 🗓️ **planned:** specified, not started.
 
 | # | Change | Status | Built in |
@@ -23,6 +24,8 @@ Status:
 | 12 | `support-high-frame-rates` | 🟢 playtest 4.1 | `d0c479a` |
 | 13 | `add-minimap-and-scoreboard` | 🗓️ | — |
 | 14 | `add-asset-pipeline` | 🗓️ | — |
+| 15 | `add-touch-controls` | 🛠️ controls and test build done; phone test 3.2 next | not committed |
+| 16 | `choose-team-and-spawn-spots` | 🟢 online check 4.2 | not committed |
 
 ## 1. `define-core-foundation` (2026-10-16, archived 2026-10-17)
 
@@ -198,3 +201,28 @@ Together with `aos-water`, Mesa's view went from 487 000 to 75 000 triangles.
 **Plan:**
 - **Licences:** an asset manifest with a licence for every file.
 - **Converters:** `.kv6` → MagicaVoxel `.vox` (built as Parts in the game), `.wav` → Ogg, and images → PNG.
+
+## 15. `add-touch-controls` (2026-12-31, in progress)
+
+**Why:** most Roblox sessions are on phones, and the game only reads keys and a mouse.
+
+**Plan:**
+- **Touch controls:** stick, look by dragging, buttons, tool bar and palette, driving the same actions as keys (built).
+- **Touch layout:** menus, health and ammo fit a phone held sideways (built).
+- **Phone test build:** `test.project.json` adds a stats panel; one screenshot shows how a phone copes (built).
+- **Graphics for phones** from what the test shows, then mobile and tablet switched on for the public game.
+
+**Open:** 3.2, the test build on the owner's phone, and everything after it.
+
+## 16. `choose-team-and-spawn-spots` (2026-12-31, built)
+
+**Why:** players were put on a team without being asked, and on Mesa both teams always spawned on one spot at the bottom of the river. Mesa has no spawn areas, and since `aos-water` the search for dry ground accepted the river bed.
+
+**What:**
+- **Team screen on joining:** the player spawns after choosing Blue or Green.
+- **Spawn spots:** a random good spot in the team's area each time: dry, open, on the ground, away from enemies.
+- **Areas:** Mesa's are in `GameConfig.spawnAreas`, one on each team's bank.
+
+**Live** in the public game since 2026-12-31.
+
+**Open:** 4.2, several real players on both teams.

@@ -317,4 +317,36 @@ return function(test)
 		end
 		check.truthy(checked > 1000, `{checked} points`)
 	end)
+
+	test("mesher: resting between steps gives the same mesh", function()
+		local w = World.new(32, 32, 32)
+		for cy = 0, 15 do
+			for cx = 0, 15 do
+				for cz = 0, 1 + (cx * 7 + cy * 3) % 5 do
+					w:setCell(cx, cy, cz, Block.solid(if (cx + cy) % 3 == 0 then 0x80A040 else 0x807060))
+				end
+			end
+		end
+		w:setRaw(9, 9, 13, Block.solid(0xC04040))
+		local whole = Mesher.merge(Mesher.build(w, 0, 0, 0).opaque)
+		local rests = 0
+		local thread = coroutine.create(function()
+			local data = Mesher.build(w, 0, 0, 0, nil, nil, coroutine.yield)
+			return Mesher.merge(data.opaque, coroutine.yield)
+		end)
+		local rested: any = nil
+		while coroutine.status(thread) ~= "dead" do
+			local ok, result = coroutine.resume(thread)
+			assert(ok, tostring(result))
+			rests += 1
+			rested = result
+		end
+		check.truthy(rests > 100, `{rests} rests`)
+		check.eq(rested.count, whole.count)
+		for _, list in { "pos", "col", "dir", "flip" } do
+			for i, v in whole[list] do
+				check.eq(rested[list][i], v, `{list}[{i}]`)
+			end
+		end
+	end)
 end

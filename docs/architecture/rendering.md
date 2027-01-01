@@ -77,7 +77,7 @@ Measured in Studio playtests on a desktop (see the `fit-mesh-budget` and `bake-c
 
 | Budget | Value | Why |
 |---|---|---|
-| Build time per frame | a quarter of the frame, between 1 and 4 ms | Keeps 120–240 fps frames short; unchanged at 60 fps |
+| Build time per frame | a quarter of the frame, between 1 and 10 ms; loading chunks rest when it is used up | Keeps 120–240 fps frames short, and a slow phone from spending a whole frame on one chunk |
 | Builds in flight | 1, plus 1 per 10 000 triangles the editable capacity leaves free, at most 4 | Each build holds a dynamic mesh (~10 000 of budget) |
 | Editable capacity | learned: 60 000 at first; when Roblox refuses a mesh, what's held minus 2 000; probed back up by 4 000 every 20 s | The budget depends on the device and isn't documented |
 | Hot chunks | up to 20 000 triangles (less while the capacity is lower) | Leaves room for two builds |

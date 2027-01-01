@@ -1,0 +1,11 @@
+{
+  "name": "Dig Build Boom Test",
+  "tree": {
+    "$path": "default.project.json",
+    "ReplicatedFirst": {
+      "TestBuild": {
+        "$path": "src/testbuild"
+      }
+    }
+  }
+}

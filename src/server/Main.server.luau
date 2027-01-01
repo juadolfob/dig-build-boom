@@ -42,6 +42,9 @@ if not source then
 end
 local started = os.clock()
 local world, header = MapLoader.load(source :: Instance)
+if #header.spawns == 0 then
+	header.spawns = GameConfig.spawnAreas[(source :: Instance).Name] or {}
+end
 local uniform, layered, dense = world:chunkStats()
 print(
 	string.format(

@@ -49,7 +49,7 @@ The server records every living player's box for the last 16 ticks. When a shot 
 - **Snapshots:** the server answers with the region exactly as its world has it now, edits included, in the package encoding, zstd-compressed. It caches each encoded region and re-encodes only after the region changed.
 - **Ordering:** block changes (`SV_BLOCKS`) and collapses (`SV_COLLAPSE`) carry the tick they happened at. A change for a region still in flight waits until it arrives, then applies only if it's newer than the snapshot. So a client never misses an edit and never applies one twice.
 - **Readiness gate:** the client doesn't simulate or send movement while any region within 32 m of its player is missing. Otherwise it would predict on missing ground and disagree with the server. The server doesn't move a player whose inputs don't arrive, so both wait together.
-- **Spawning:** a player spawns once their client reports the world (header and overview) is ready (`CL_WORLD_READY`).
+- **Spawning:** a player spawns once their client reports the world (header and overview) is ready (`CL_WORLD_READY`) and they have chosen a team (`CL_CHOOSE_TEAM`). Until they choose, `SV_JOINED` carries the smaller team as a suggestion, used only to load that area first.
 - **Why streaming:** players hold only the map around them, which bounds memory on 2 km maps. Joining needs no full download and no replay of changes.
 
 ## Block changes and collapses
@@ -65,4 +65,4 @@ The server doesn't send a client the state of an enemy more than 136 m away; tea
 
 - **Players and bandwidth:** Roblox runs the servers. Server size is an experience setting (default 32, at most 64), aiming at 50 KB/s or less per client (decision N4).
 - **Settings storage:** settings are saved per account through the server in a DataStore (`CL_SAVE_SETTINGS`, `SV_SETTINGS`). In Studio this needs "Enable Studio Access to API Services". Without it the game warns and uses defaults.
-- **Configuration:** `src/server/GameConfig` sets the map, the fog colour, the developer accounts allowed god mode on live servers, god mode at the start of Studio playtests, and the malformed-message limits.
+- **Configuration:** `src/server/GameConfig` sets the map, spawn areas for maps without their own, the fog colour, the developer accounts allowed god mode on live servers, god mode at the start of Studio playtests, and the malformed-message limits.

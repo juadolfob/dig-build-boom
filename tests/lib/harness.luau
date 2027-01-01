@@ -99,10 +99,16 @@ function Harness.new(latencyTicks: number?, build: ((w: World.World) -> ())?, wo
 		tick = 0,
 		godAllowed = {},
 	}, Harness) :: any
+	local seed = 1
 	self.match = Match.new(world, header({ world.sizeX, world.sizeY, world.sizeZ }), {
 		mapName = "Flat",
 		fogColour = 0x80E8FF,
 		compress = compress,
+		-- The same spawn spots on every run.
+		random = function()
+			seed = seed * 48271 % 2147483647
+			return seed / 2147483647
+		end,
 	}, {
 		state = function(pid, buf)
 			self:deliverToClient(pid, buf)
@@ -152,10 +158,12 @@ function Harness.join(self: Harness, id: number, name: string, godAllowed: boole
 	return c
 end
 
--- Give the client the map header (after the initial messages arrived).
-function Harness.load(self: Harness, c: Client)
+-- Give the client the map header (after the initial messages arrived) and join `team`, by
+-- default the suggested one.
+function Harness.load(self: Harness, c: Client, team: number?)
 	c.session:setMap(self.match.header)
 	c.world = c.session.world :: World.World
+	c.session:chooseTeam(team or self.match.players[c.id].team)
 end
 
 function Harness.step(self: Harness)
