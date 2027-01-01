@@ -24,8 +24,8 @@ Status:
 | 12 | `support-high-frame-rates` | 🟢 playtest 4.1 | `d0c479a` |
 | 13 | `add-minimap-and-scoreboard` | 🗓️ | — |
 | 14 | `add-asset-pipeline` | 🗓️ | — |
-| 15 | `add-touch-controls` | 🛠️ controls and test build done; phone test 3.2 next | not committed |
-| 16 | `choose-team-and-spawn-spots` | 🟢 online check 4.2 | not committed |
+| 15 | `add-touch-controls` | 🛠️ controls and test build done; phone test 3.2 next | `0b71b0a` |
+| 16 | `choose-team-and-spawn-spots` | 🟢 online check 4.2 | `0b71b0a` |
 
 ## 1. `define-core-foundation` (2026-10-16, archived 2026-10-17)
 
