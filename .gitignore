@@ -13,3 +13,6 @@ sourcemap.json
 
 # Source maps without a licence (.vxl, .txt, .wsmap) for export-roblox
 /map-sources/
+
+# Private project notes
+/NOW.md

@@ -10,22 +10,22 @@ Status:
 
 | # | Change | Status | Built in |
 |---|---|---|---|
-| 1 | `define-core-foundation` | ✅ 2026-10-17 | `f426405`, `696dfdf` |
-| 2 | `add-tools-and-weapons` | ✅ 2026-10-17 | `62e5fbc`, `58452bf` |
-| 3 | `pivot-to-roblox` | ✅ 2026-10-24 | `8f567fe` … `57fbe02` |
-| 4 | `refine-tools-and-add-grenades` | 🟢 playtest 4.2 | `9cce1ee`, `a33dcc4`, `e875b00`, `c9fee35`, `2c9956f`, `6934c31`, `d0c479a` |
-| 5 | `match-betterspades-look` | 🟢 playtests 5.1, 5.2 | `a33dcc4`, `e875b00` |
-| 6 | `add-ledge-grab` | 🟢 playtest 2.3 | `9cce1ee`, `e875b00`, `ed61034`, `2c9956f` |
-| 7 | `support-large-maps` | 🟢 playtests 7.1, 7.2 | `1549ffd` |
-| 8 | `add-falling-blocks` | 🟢 playtest 4.1 | `89719fe` |
-| 9 | `aos-water` | 🟢 playtest 4.1 | `ed61034` |
-| 10 | `fit-mesh-budget` | 🟢 playtest 5.1 | `57fbe02`, `ed61034`, `1e35e57` |
-| 11 | `bake-chunk-meshes` | 🟢 playtests 4.2, 4.3 | `41cf634`, `6a75524`, `3576dc4` |
-| 12 | `support-high-frame-rates` | 🟢 playtest 4.1 | `d0c479a` |
+| 1 | `define-core-foundation` | ✅ 2026-10-17 | `996ac8e`, `651537e` |
+| 2 | `add-tools-and-weapons` | ✅ 2026-10-17 | `3f7f59b`, `903836e` |
+| 3 | `pivot-to-roblox` | ✅ 2026-10-24 | `23bf2ce` … `7e0eb9a` |
+| 4 | `refine-tools-and-add-grenades` | 🟢 playtest 4.2 | `5d6c4fa`, `c20834d`, `d7f2cef`, `33de4da`, `21fd13e`, `44b546e`, `98214ae` |
+| 5 | `match-betterspades-look` | 🟢 playtests 5.1, 5.2 | `c20834d`, `d7f2cef` |
+| 6 | `add-ledge-grab` | 🟢 playtest 2.3 | `5d6c4fa`, `d7f2cef`, `5257c80`, `21fd13e` |
+| 7 | `support-large-maps` | 🟢 playtests 7.1, 7.2 | `b15febd` |
+| 8 | `add-falling-blocks` | 🟢 playtest 4.1 | `e55c791` |
+| 9 | `aos-water` | 🟢 playtest 4.1 | `5257c80` |
+| 10 | `fit-mesh-budget` | 🟢 playtest 5.1 | `7e0eb9a`, `5257c80`, `bd28b2b` |
+| 11 | `bake-chunk-meshes` | 🟢 playtests 4.2, 4.3 | `d4b5ad3`, `ca25bf3`, `0a2d6a0` |
+| 12 | `support-high-frame-rates` | 🟢 playtest 4.1 | `98214ae` |
 | 13 | `add-minimap-and-scoreboard` | 🗓️ | — |
 | 14 | `add-asset-pipeline` | 🗓️ | — |
-| 15 | `add-touch-controls` | 🛠️ controls and test build done; phone test 3.2 next | `0b71b0a` |
-| 16 | `choose-team-and-spawn-spots` | 🟢 online check 4.2 | `0b71b0a` |
+| 15 | `add-touch-controls` | 🛠️ controls and test build done; phone test 3.2 next | `298b46e` |
+| 16 | `choose-team-and-spawn-spots` | 🟢 online check 4.2 | `298b46e` |
 
 ## 1. `define-core-foundation` (2026-10-16, archived 2026-10-17)
 
@@ -55,7 +55,7 @@ The comparison with AoS behind its decisions is `docs/reference/betterspades-vs-
 - **World:** an editable-mesh renderer with baked BetterSpades shading, and map packages in the place.
 - **Prototype:** frozen under the git tag `rust-prototype`.
 
-**Lessons:** Roblox's editable-mesh budget turned out to be undocumented. The first Studio probe (`c726ec4`) found 8 dynamic meshes at most, which led to fixed-size chunk meshes (`57fbe02`) and later to `fit-mesh-budget` and `bake-chunk-meshes`.
+**Lessons:** Roblox's editable-mesh budget turned out to be undocumented. The first Studio probe (`bdb87c6`) found 8 dynamic meshes at most, which led to fixed-size chunk meshes (`7e0eb9a`) and later to `fit-mesh-budget` and `bake-chunk-meshes`.
 
 ## 4. `refine-tools-and-add-grenades` (2026-10-17, built)
 
@@ -69,12 +69,12 @@ The comparison with AoS behind its decisions is `docs/reference/betterspades-vs-
 - **Spade:** left hits the 1 m cube (two hits), right carves 0.5 m.
 - **Blocks:** a stock of 64 blocks of 1 m; ghost and spade previews.
 - **Grenades:** AoS grenades (cook, throw, bounce, 4096 / d² damage).
-- **Game menu** (F1) and **god mode**, which Studio playtests start with (`c9fee35`).
+- **Game menu** (F1) and **god mode**, which Studio playtests start with (`33de4da`).
 
 Added later in this change:
-- no shooting or aiming while running (`2c9956f`);
-- rough, random craters at 0.5 m instead of AoS's cube (`6934c31`);
-- **war mode** (H): every bullet explodes like a grenade, for testing destruction (`d0c479a`).
+- no shooting or aiming while running (`21fd13e`);
+- rough, random craters at 0.5 m instead of AoS's cube (`44b546e`);
+- **war mode** (H): every bullet explodes like a grenade, for testing destruction (`98214ae`).
 
 **Open:** 4.2, a Studio playtest of the spade, previews, stock, grenades, and god and war mode.
 
@@ -101,7 +101,7 @@ Added later in this change:
 
 **What:**
 - **Grab:** C grabs ledges in reach while in the air; you hang without moving or using tools.
-- **Climb:** holding W climbs over 0.5 s; releasing W pauses (`2c9956f`).
+- **Climb:** holding W climbs over 0.5 s; releasing W pauses (`21fd13e`).
 - **Let go:** crouch or C lets go.
 - **Dropped:** the swimming and floating half went away with `aos-water`.
 
@@ -168,7 +168,7 @@ Together with `aos-water`, Mesa's view went from 487 000 to 75 000 triangles.
 - **Baking:** chunks nobody changed in 8 s are baked into static content (`CreateDataModelContentAsync`, Roblox, May 2026), which takes nothing from the budget.
 - **Recent edits stay instant:** changed chunks stay editable, then get baked.
 - **Parking:** chunks leaving the view are parked, so they're never baked twice.
-- **Flicker fix** (`3576dc4`): replaced parts stay 3 frames, because a baked part is drawn one frame late. That frame was the whole-chunk flicker during destruction; measured 6 of 6 swaps flickering before, 0 of 12 after.
+- **Flicker fix** (`0a2d6a0`): replaced parts stay 3 frames, because a baked part is drawn one frame late. That frame was the whole-chunk flicker during destruction; measured 6 of 6 swaps flickering before, 0 of 12 after.
 - **Options doc:** the other options were compared and kept in `docs/improvements/view-distance-options.md`.
 
 **Result:** on Mesa the whole view is in detail in every direction, with no budget errors.
